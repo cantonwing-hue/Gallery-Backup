@@ -7,6 +7,7 @@ import 'package:workmanager/workmanager.dart';
 import 'backup_database.dart';
 import 'drive_gateway.dart';
 import 'media_backup.dart';
+import 'models.dart';
 
 const _taskName = 'photoVaultPeriodicBackup';
 const _uniqueName = 'photoVaultAuto';
@@ -45,15 +46,19 @@ void photoVaultDispatcher() {
         await settings.setLastRun('Reconnect Google in the app to resume auto backup');
         return true; // User action is required: no background login dialog.
       }
+      BackupFailure? firstFailure;
       final result = await BackupEngine(database: BackupDatabase(), drive: drive).run(
         maximum: 50,
+        onFailure: (failure) => firstFailure ??= failure,
         startPage: await settings.nextAutoPage,
         wifiOnly: await settings.wifiOnly,
         allowPermissionPrompt: false,
       );
       await settings.setNextAutoPage(result.nextPage);
+      final failure = firstFailure;
       await settings.setLastRun(
-        'Background: ${result.uploaded} uploaded, ${result.errors} failed • ${DateTime.now().toLocal()}',
+        'Background: ${result.uploaded} uploaded, ${result.errors} failed • ${DateTime.now().toLocal()}'
+        '${failure == null ? '' : '\n${failure.fileName}: ${failure.reason}'}',
       );
       return result.errors == 0;
     } catch (error) {

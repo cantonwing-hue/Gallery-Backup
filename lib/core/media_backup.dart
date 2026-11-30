@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
+import 'package:googleapis/drive/v3.dart' show DetailedApiRequestError;
 import 'package:photo_manager/photo_manager.dart';
 
 import 'backup_database.dart';
@@ -44,14 +45,27 @@ Future<bool> isOnUnmeteredNetwork() async {
   return modes.contains(ConnectivityResult.wifi) || modes.contains(ConnectivityResult.ethernet);
 }
 
+String backupFailureReason(Object error) => switch (error) {
+  DetailedApiRequestError() => 'Google Drive (HTTP ${error.status}): ${error.message}',
+  SocketException() => 'Network connection failed: ${error.message}',
+  FileSystemException() => 'Unable to read the phone file: ${error.message}',
+  StateError() => error.message,
+  _ => error.toString(),
+};
+
 class BackupEngine {
   final BackupDatabase database;
   final DriveGateway drive;
 
   BackupEngine({required this.database, required this.drive});
 
-  Future<BackupRecord?> backupOne(AssetEntity asset) async {
-    if (asset.type != AssetType.image && asset.type != AssetType.video) return null;
+  Future<bool> _backupOne(
+    AssetEntity asset,
+    String name,
+    String? destination,
+    Map<(int, int), String> folders,
+  ) async {
+    if (asset.type != AssetType.image && asset.type != AssetType.video) return false;
     final account = drive.account;
     if (account == null) throw StateError('Connect Google Drive first.');
 
@@ -62,38 +76,42 @@ class BackupEngine {
     final size = await original.length();
     if (size == 0) throw StateError('Empty file: skipped for safety.');
     final hash = await fileMd5(original);
-    final previous = await database.get(asset.id, account.id);
-    if (previous != null && previous.md5 == hash && previous.bytes == size) {
-      // Reverify the remote file; never trust a stale local database entry.
-      if (await drive.verifyRemote(previous.driveFileId, hash, size)) return null;
+    if (destination == null) {
+      final previous = await database.get(asset.id, account.id);
+      if (previous != null && previous.md5 == hash && previous.bytes == size) {
+        if (await drive.verifyRemote(previous.driveFileId, hash, size)) return false;
+      }
     }
 
-    final name = await asset.titleAsync;
-    final remoteId = await drive.uploadOrFind(
+    final remote = await drive.uploadOrFind(
       original: original,
       bytes: size,
       md5: hash,
       name: name.isEmpty ? 'photo_${asset.id}' : name,
       mimeType: guessMime(name, asset.type),
       takenAt: asset.createDateTime,
+      destination: destination,
+      folders: folders,
     );
     // A second independent GET avoids relying solely on upload response metadata.
-    if (!await drive.verifyRemote(remoteId, hash, size)) {
+    if (!await drive.verifyRemote(remote.id, hash, size)) {
       throw StateError('Remote re-verification failed. The phone original was kept.');
     }
     final record = BackupRecord(
-      assetId: asset.id, accountId: account.id, driveFileId: remoteId,
+      assetId: asset.id, accountId: account.id, driveFileId: remote.id,
       md5: hash, bytes: size, originalName: name,
       verifiedAt: DateTime.now().toUtc(),
     );
     await database.save(record);
-    return record;
+    return remote.uploaded;
   }
 
   /// Returns a summary. Errors on individual files never mark them as backed up.
   /// Only one engine (foreground or background) may run at a time.
   Future<BackupProgress> run({
     List<AssetEntity>? selected,
+    String? destination,
+    void Function(BackupFailure)? onFailure,
     int? maximum,
     int startPage = 0,
     bool wifiOnly = true,
@@ -114,6 +132,7 @@ class BackupEngine {
     }
 
     var done = 0, uploaded = 0, skipped = 0, errors = 0;
+    final folders = <(int, int), String>{};
     try {
       final allCount = selected != null ? selected.length : await PhotoManager.getAssetCount();
       // Background worker visits the next 50-item page on each run, rather
@@ -132,14 +151,19 @@ class BackupEngine {
       Future<void> process(AssetEntity asset) async {
         if (cancelled?.call() == true) return;
         await database.refreshRunLock(holder);
-        final title = asset.title ?? asset.id;
-        onProgress?.call(status(title));
+        var title = asset.title ?? asset.id;
         try {
-          final record = await backupOne(asset);
-          if (record == null) { skipped++; } else { uploaded++; }
-        } catch (_) {
-          // Individual file failures are kept safe for a future retry.
+          final name = asset.title ?? await asset.titleAsync;
+          if (name.isNotEmpty) title = name;
+          onProgress?.call(status(title));
+          if (await _backupOne(asset, title, destination, folders)) {
+            uploaded++;
+          } else {
+            skipped++;
+          }
+        } catch (error) {
           errors++;
+          onFailure?.call(BackupFailure(title, backupFailureReason(error)));
         } finally {
           done++;
           onProgress?.call(status(done == total ? 'Finishing backup' : title));

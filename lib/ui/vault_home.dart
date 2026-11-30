@@ -60,6 +60,11 @@ class _VaultHomeState extends State<VaultHome> {
               ),
             if (c.busy && !c.backingUp) const LinearProgressIndicator(minHeight: 2),
             if (c.backingUp) _backupProgress(c),
+            if (c.backupFailures.isNotEmpty)
+              TextButton(
+                onPressed: () => _showBackupFailures(c.backupFailures),
+                child: Text('View ${c.backupFailures.length} backup failures'),
+              ),
             Expanded(child: IndexedStack(index: _tab, children: [
               _dashboard(c),
               _gallery(c),
@@ -112,7 +117,7 @@ class _VaultHomeState extends State<VaultHome> {
         if (c.connected)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Backup destination'),
+            title: const Text('Default backup destination'),
             subtitle: Text('My Drive / ${c.backupFolder} / Year / Month'),
             trailing: const Icon(Icons.edit_outlined),
             onTap: c.busy || c.backingUp ? null : () => _chooseBackupFolder(c),
@@ -133,7 +138,7 @@ class _VaultHomeState extends State<VaultHome> {
         const SizedBox(height: 14),
         if (!c.backingUp) ...[
           SizedBox(width: double.infinity, child: FilledButton.icon(
-            onPressed: c.connected && !c.busy ? () => _confirmFullBackup(c) : null,
+            onPressed: c.connected && !c.busy ? () => _chooseBackupFolder(c, selectedOnly: false) : null,
             icon: const Icon(Icons.backup_rounded),
             label: const Text('Back up entire gallery'),
             style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15)),
@@ -195,24 +200,6 @@ class _VaultHomeState extends State<VaultHome> {
     ],
   ));
 
-  Future<void> _confirmFullBackup(VaultController c) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Check the entire gallery?'),
-        content: Text(
-          'This will check every accessible photo and video. New uploads go to '
-          '${c.email} / My Drive / ${c.backupFolder}.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Back up entire gallery')),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) await c.startBackup();
-  }
-
   Widget _backupProgress(VaultController c) {
     final progress = c.progress;
     return Padding(
@@ -236,34 +223,81 @@ class _VaultHomeState extends State<VaultHome> {
     );
   }
 
-  Future<void> _chooseBackupFolder(VaultController c) async {
+  Future<void> _chooseBackupFolder(
+    VaultController c, {
+    bool? selectedOnly,
+  }) async {
     var folder = c.backupFolder;
+    final selection = selectedOnly;
+    final scope = selection == true
+        ? '${c.selected.length} selected photos and videos'
+        : 'Every accessible photo and video';
     final choice = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Backup folder in My Drive'),
-        content: TextFormField(
-          initialValue: folder,
-          onChanged: (value) => folder = value,
-          maxLength: 120,
-          decoration: const InputDecoration(
-            labelText: 'Folder name',
-            helperText: 'Used for new uploads. Year and month folders are added automatically.',
-            helperMaxLines: 3,
+        title: Text(selection == null ? 'Default backup folder' : 'Choose backup destination'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (selection != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('$scope\n${c.email} · My Drive'),
+            ),
+          TextFormField(
+            initialValue: folder,
+            onChanged: (value) => folder = value,
+            maxLength: 120,
+            decoration: const InputDecoration(
+              labelText: 'Folder name in My Drive',
+              helperText: 'Files are organised by year and month.',
+              helperMaxLines: 2,
+            ),
           ),
-        ),
+        ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
           FilledButton(
             onPressed: () {
-              if (folder.trim().isNotEmpty) Navigator.pop(dialogContext, folder);
+              if (folder.trim().isNotEmpty) Navigator.pop(dialogContext, folder.trim());
             },
-            child: const Text('Save folder'),
+            child: Text(selection == null ? 'Save default' : 'Start backup'),
           ),
         ],
       ),
     );
-    if (choice != null && mounted) await c.changeBackupFolder(choice);
+    if (choice == null || !mounted) return;
+    if (selection == null) {
+      await c.changeBackupFolder(choice);
+    } else {
+      await c.startBackup(destination: choice, selectedOnly: selection);
+    }
+  }
+
+  Future<void> _showBackupFailures(List<BackupFailure> failures) async {
+    final snapshot = List<BackupFailure>.of(failures);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('${snapshot.length} backup failures'),
+        content: SizedBox(
+          width: 440,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: snapshot.length,
+            itemBuilder: (context, index) {
+              final failure = snapshot[index];
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(failure.fileName),
+                subtitle: Text(failure.reason),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
+        ],
+      ),
+    );
   }
 
   Future<void> _chooseGalleryMonth(VaultController c) async {
@@ -367,7 +401,7 @@ class _VaultHomeState extends State<VaultHome> {
     Padding(padding: const EdgeInsets.fromLTRB(16, 6, 16, 15), child: SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
-        onPressed: c.selected.isNotEmpty && c.connected && !c.backingUp && !c.busy ? () => c.startBackup(selectedOnly: true) : null,
+        onPressed: c.selected.isNotEmpty && c.connected && !c.backingUp && !c.busy ? () => _chooseBackupFolder(c, selectedOnly: true) : null,
         icon: const Icon(Icons.cloud_upload_outlined),
         label: Text(c.backingUp ? 'Backing up…' : 'Back up ${c.selected.length} selected'),
       ),

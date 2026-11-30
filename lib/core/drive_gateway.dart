@@ -102,8 +102,12 @@ class DriveGateway {
     return created.id!;
   }
 
-  Future<String> _destinationFolder(drive.DriveApi api, DateTime created) async {
-    final root = await _ensureFolder(api, backupFolder, null);
+  Future<String> _destinationFolder(
+    drive.DriveApi api,
+    DateTime created,
+    String rootName,
+  ) async {
+    final root = await _ensureFolder(api, rootName, null);
     final year = await _ensureFolder(api, '${created.year}', root);
     final month = created.month.toString().padLeft(2, '0');
     return _ensureFolder(api, month, year);
@@ -111,9 +115,15 @@ class DriveGateway {
 
   /// Drive appProperties make retries idempotent even if the phone crashes
   /// after successful upload but before SQLite gets updated.
-  Future<drive.File?> _findExisting(drive.DriveApi api, String md5, int bytes) async {
+  Future<drive.File?> _findExisting(
+    drive.DriveApi api,
+    String md5,
+    int bytes, {
+    String? folderId,
+  }) async {
+    final parent = folderId == null ? '' : " and '${_quote(folderId)}' in parents";
     final files = await api.files.list(
-      q: "appProperties has { key='sourceMd5' and value='${_quote(md5)}' } and trashed = false",
+      q: "appProperties has { key='sourceMd5' and value='${_quote(md5)}' } and trashed = false$parent",
       $fields: 'nextPageToken,files(id,md5Checksum,size,trashed,name)',
       pageSize: 100,
     );
@@ -131,19 +141,28 @@ class DriveGateway {
     return null;
   }
 
-  Future<String> uploadOrFind({
+  Future<({String id, bool uploaded})> uploadOrFind({
     required File original,
     required int bytes,
     required String md5,
     required String name,
     required String mimeType,
     required DateTime takenAt,
+    String? destination,
+    required Map<(int, int), String> folders,
   }) async {
     return _api((api) async {
-      final existing = await _findExisting(api, md5, bytes);
-      if (existing != null) return existing.id!;
+      final month = (takenAt.year, takenAt.month);
+      Future<String> resolveFolder() async {
+        return folders[month] ??=
+            await _destinationFolder(api, takenAt, destination ?? backupFolder);
+      }
 
-      final folderId = await _destinationFolder(api, takenAt);
+      final target = destination == null ? null : await resolveFolder();
+      final existing = await _findExisting(api, md5, bytes, folderId: target);
+      if (existing != null) return (id: existing.id!, uploaded: false);
+
+      final folderId = target ?? await resolveFolder();
       final uploaded = await api.files.create(
         drive.File()
           ..name = name
@@ -164,7 +183,7 @@ class DriveGateway {
         // Do not mark this asset as backed up; next run will recheck Drive.
         throw StateError('Uploaded file checksum/size did not match. Original is safe.');
       }
-      return uploaded.id!;
+      return (id: uploaded.id!, uploaded: true);
     });
   }
 

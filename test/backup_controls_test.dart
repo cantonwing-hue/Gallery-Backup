@@ -17,7 +17,71 @@ class _TestController extends VaultController {
   final _preferences = _TestPreferences();
 }
 
+class _DestinationController extends _TestController {
+  @override
+  bool get connected => true;
+
+  @override
+  String get email => 'test@example.com';
+
+  @override
+  Iterable<String> get selected => const ['photo-1', 'photo-2'];
+
+  final starts = <(String, bool)>[];
+
+  @override
+  Future<void> startBackup({
+    required String destination,
+    bool selectedOnly = false,
+  }) async {
+    starts.add((destination, selectedOnly));
+  }
+}
+
 void main() {
+  testWidgets('each manual backup asks for its own destination', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = _DestinationController();
+    await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+
+    await tester.tap(find.text('Back up entire gallery'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose backup destination'), findsOneWidget);
+    expect(find.textContaining('Every accessible photo'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.starts, isEmpty);
+
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back up 2 selected'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 selected photos and videos'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), 'Holiday photos');
+    await tester.tap(find.text('Start backup'));
+    await tester.pumpAndSettle();
+    expect(controller.starts, [('Holiday photos', true)]);
+
+    await tester.tap(find.text('Back up 2 selected'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(find.byType(TextFormField)).initialValue, 'Cloud Photo Vault');
+  });
+
+  testWidgets('backup failures list the file and the reported reason', (tester) async {
+    final controller = _TestController();
+    controller.backupFailures.add(
+      const BackupFailure('photo.jpg', 'Cannot access the original file.'),
+    );
+    await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+
+    await tester.tap(find.text('View 1 backup failures'));
+    await tester.pumpAndSettle();
+    expect(find.text('photo.jpg'), findsOneWidget);
+    expect(find.text('Cannot access the original file.'), findsOneWidget);
+  });
+
+
   testWidgets('cleanup shortcut only selects the last selected batch', (
     tester,
   ) async {

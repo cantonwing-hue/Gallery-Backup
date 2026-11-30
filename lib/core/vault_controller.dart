@@ -19,6 +19,7 @@ class VaultController extends ChangeNotifier {
   bool wifiOnly = true;
   String notice = '';
   BackupProgress? progress;
+  final backupFailures = <BackupFailure>[];
   int totalPhotos = 0;
   int matchingPhotos = 0;
   bool oldestFirst = false;
@@ -116,6 +117,7 @@ class VaultController extends ChangeNotifier {
     _selectedAssets.clear();
     lastSelectedBatch = const {};
     readyForCleanup.clear();
+    backupFailures.clear();
     backedUp = 0;
     autoEnabled = false;
     await settings.setAuto(false);
@@ -192,11 +194,12 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startBackup({bool selectedOnly = false}) async {
+  Future<void> startBackup({required String destination, bool selectedOnly = false}) async {
     if (backingUp || busy) return;
     backingUp = true;
     _cancel = false;
     progress = null;
+    backupFailures.clear();
     notice = '';
     notifyListeners();
     try {
@@ -210,6 +213,8 @@ class VaultController extends ChangeNotifier {
       lastSelectedBatch = const {};
       final result = await engine.run(
         selected: list,
+        destination: destination,
+        onFailure: backupFailures.add,
         wifiOnly: wifiOnly,
         cancelled: () => _cancel,
         onProgress: (p) { progress = p; notifyListeners(); },

@@ -42,6 +42,13 @@ class BackupRecord {
   );
 }
 
+class BackupFailure {
+  final String fileName;
+  final String reason;
+
+  const BackupFailure(this.fileName, this.reason);
+}
+
 class BackupProgress {
   final int done;
   final int total;
