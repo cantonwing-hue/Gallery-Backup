@@ -1,9 +1,15 @@
 import 'package:cloud_photo_vault/core/media_backup.dart';
+import 'package:cloud_photo_vault/core/drive_gateway.dart';
 import 'package:cloud_photo_vault/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 void main() {
+  test('stage diagnostics never hide a nested Drive failure', () {
+    const error = DriveBackupException('Create Drive folder', '403 Permission denied');
+    expect(backupFailureReason(error), contains('Create Drive folder'));
+    expect(backupFailureReason(error), contains('403 Permission denied'));
+  });
   group('remote verification gating trash', () {
     test('valid same size and MD5 is allowed', () {
       expect(cloudCopyMatches(
