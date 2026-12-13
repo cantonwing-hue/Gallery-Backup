@@ -258,20 +258,26 @@ class _VaultHomeState extends State<VaultHome> {
             onChanged: (value) => folder = value,
             maxLength: 120,
             decoration: const InputDecoration(
-              labelText: 'New backup folder name in My Drive',
-              helperText: 'Creates or reuses an app-owned folder with this name. '
-                  'Browsing any existing Drive folder is not available yet.',
+              labelText: 'Backup folder name in My Drive',
+              helperText: 'Use a named folder, or choose an existing '
+                  'folder using Browse below (manual backups).',
               helperMaxLines: 3,
             ),
           ),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          if (selection != null)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Browse existing Drive folder'),
+              onPressed: () => Navigator.pop(dialogContext, ''),
+            ),
           FilledButton(
             onPressed: () {
               if (folder.trim().isNotEmpty) Navigator.pop(dialogContext, folder.trim());
             },
-            child: Text(selection == null ? 'Save default' : 'Start backup'),
+            child: Text(selection == null ? 'Save default' : 'Use named folder'),
           ),
         ],
       ),
@@ -279,6 +285,39 @@ class _VaultHomeState extends State<VaultHome> {
     if (choice == null || !mounted) return;
     if (selection == null) {
       await c.changeBackupFolder(choice);
+    } else if (choice.isEmpty) {
+      // Open Drive Picker each time, allowing Gaythorne for one batch and
+      // CSI for another. Do not change the automatic backup destination.
+      final picked = await c.pickExistingUploadFolder();
+      if (picked == null || !mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm backup destination'),
+          content: Text(
+            'Back up $scope directly into the existing Google Drive '
+            'folder "${picked.name}"?\\n\\n'
+            'The automatic backup folder will not change.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Start backup'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) {
+        await c.startBackup(
+          destination: picked.name,
+          existingFolderId: picked.id,
+          selectedOnly: selection,
+        );
+      }
     } else {
       await c.startBackup(destination: choice, selectedOnly: selection);
     }
