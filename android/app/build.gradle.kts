@@ -57,6 +57,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // Native Google Picker for selecting existing Drive folders.
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
+}
+
 flutter {
     source = "../.."
 }
