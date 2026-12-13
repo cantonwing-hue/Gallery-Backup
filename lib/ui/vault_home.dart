@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../core/drive_gateway.dart';
 import '../core/models.dart';
 import '../core/vault_controller.dart';
 
