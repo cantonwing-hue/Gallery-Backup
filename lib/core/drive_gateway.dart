@@ -232,15 +232,20 @@ class DriveGateway {
         $fields: 'id,md5Checksum,size,trashed',
       ));
       if (uploaded.id == null) throw const DriveBackupException('Confirm Drive upload', 'Drive returned no file ID');
+      // Drive may omit optional checksum/trashed fields from a create response.
+      // Never call that a failed upload without checking the stored file.
+      final verified = await _at('Read new Drive file metadata', () =>
+          api.files.get(uploaded.id!, $fields: 'id,md5Checksum,size,trashed'))
+          as drive.File;
       if (!cloudCopyMatches(
         localMd5: md5,
         localBytes: bytes,
-        remoteMd5: uploaded.md5Checksum,
-        remoteBytes: int.tryParse(uploaded.size ?? ''),
-        remoteTrashed: uploaded.trashed,
+        remoteMd5: verified.md5Checksum,
+        remoteBytes: int.tryParse(verified.size ?? ''),
+        remoteTrashed: verified.trashed,
       )) {
         // Do not mark this asset as backed up; next run will recheck Drive.
-        throw const DriveBackupException('Verify Drive upload', 'MD5, file size or trash flag missing/mismatched. Phone original is safe.');
+        throw const DriveBackupException('Verify Drive upload', 'Drive GET returned missing or mismatched MD5, file size or trash status. Phone original is safe.');
       }
       return (id: uploaded.id!, uploaded: true);
     });
