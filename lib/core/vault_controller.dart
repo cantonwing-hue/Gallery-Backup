@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import 'active_upload_service.dart';
 import 'auto_backup.dart';
 import 'backup_database.dart';
 import 'drive_gateway.dart';
@@ -252,6 +255,8 @@ class VaultController extends ChangeNotifier {
     backupFailures.clear();
     notice = '';
     notifyListeners();
+    var serviceActive = false;
+    var lastNotificationAt = 0;
     try {
       final list = selectedOnly
           ? _selectedAssets.values.toList()
@@ -264,6 +269,11 @@ class VaultController extends ChangeNotifier {
       // This is a manual user action. Re-request Drive authorisation when
       // Android restored Google sign-in without the Drive OAuth grant.
       await drive.ensureDriveAuthorizationInteractively();
+      // Start while the user is actively in the app. Android restricts
+      // starting foreground services once the app is already backgrounded.
+      // If this fails, do not silently start an unprotected long upload.
+      await ActiveUploadService.start(destination: destination);
+      serviceActive = true;
       final result = await engine.run(
         selected: list,
         destination: destination,
@@ -271,7 +281,27 @@ class VaultController extends ChangeNotifier {
         onFailure: backupFailures.add,
         wifiOnly: wifiOnly,
         cancelled: () => _cancel,
-        onProgress: (p) { progress = p; notifyListeners(); },
+        onProgress: (p) {
+          progress = p;
+          notifyListeners();
+          if (serviceActive) {
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (now - lastNotificationAt >= 900 || p.done == p.total) {
+              lastNotificationAt = now;
+              // Notification failures never mark a remote backup as verified.
+              unawaited(
+                ActiveUploadService.progress(
+                  done: p.done,
+                  total: p.total,
+                  uploaded: p.uploaded,
+                  destination: destination,
+                ).catchError((Object error) {
+                  debugPrint('Unable to update backup notification: $error');
+                }),
+              );
+            }
+          }
+        },
       );
       if (list != null) {
         lastSelectedBatch = list.take(result.done).map((asset) => asset.id).toSet();
@@ -293,6 +323,21 @@ class VaultController extends ChangeNotifier {
     } catch (error) {
       notice = 'Backup stopped: $error';
     } finally {
+      if (serviceActive) {
+        final p = progress;
+        try {
+          await ActiveUploadService.finish(
+            title: (p?.errors ?? 0) > 0 || _cancel
+                ? 'Cloud Photo Vault · Backup paused'
+                : 'Cloud Photo Vault · Backup finished',
+            detail: notice.isEmpty
+                ? 'Back up checked ${p?.done ?? 0} files.'
+                : notice,
+          );
+        } catch (error) {
+          debugPrint('Unable to stop backup notification: $error');
+        }
+      }
       backingUp = false;
       notifyListeners();
     }
