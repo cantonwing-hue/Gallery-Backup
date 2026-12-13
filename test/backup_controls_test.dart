@@ -32,6 +32,7 @@ class _DestinationController extends _TestController {
   @override
   Future<void> startBackup({
     required String destination,
+    String? existingFolderId,
     bool selectedOnly = false,
   }) async {
     starts.add((destination, selectedOnly));
@@ -66,6 +67,18 @@ void main() {
     await tester.tap(find.text('Back up 2 selected'));
     await tester.pumpAndSettle();
     expect(tester.widget<TextFormField>(find.byType(TextFormField)).initialValue, 'Cloud Photo Vault');
+  });
+
+  testWidgets('manual backup offers an existing Drive folder picker', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = _DestinationController();
+    await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+    await tester.tap(find.text('Back up entire gallery'));
+    await tester.pumpAndSettle();
+    expect(find.text('Browse existing Drive folder'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('backup failures list the file and the reported reason', (tester) async {
