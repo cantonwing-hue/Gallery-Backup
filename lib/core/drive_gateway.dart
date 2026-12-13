@@ -47,7 +47,7 @@ class _BearerClient extends http.BaseClient {
 
 class DriveGateway {
   final GoogleSignIn _signIn = GoogleSignIn.instance;
-  final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
+  late final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
   GoogleSignInAccount? _account;
   bool _initialized = false;
   String backupFolder = defaultBackupFolder;
