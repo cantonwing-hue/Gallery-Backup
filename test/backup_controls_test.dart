@@ -1,4 +1,5 @@
 import 'package:cloud_photo_vault/core/auto_backup.dart';
+import 'package:cloud_photo_vault/core/drive_gateway.dart';
 import 'package:cloud_photo_vault/core/models.dart';
 import 'package:cloud_photo_vault/core/vault_controller.dart';
 import 'package:cloud_photo_vault/ui/vault_home.dart';
@@ -28,6 +29,29 @@ class _DestinationController extends _TestController {
   Iterable<String> get selected => const ['photo-1', 'photo-2'];
 
   final starts = <(String, bool)>[];
+  final recent = [
+    const DriveFolderSelection('gaythorne-id', 'Gaythorne'),
+    const DriveFolderSelection('csi-id', 'CSI'),
+  ];
+  final created = <String>[];
+  final remembered = <String>[];
+
+  @override
+  Future<List<DriveFolderSelection>> recentUploadFolders() async => recent;
+
+  @override
+  Future<void> rememberUploadFolder(DriveFolderSelection folder) async {
+    remembered.add(folder.id);
+  }
+
+  @override
+  Future<DriveFolderSelection?> createDriveUploadFolder({
+    required String name,
+    String? parentId,
+  }) async {
+    created.add(name);
+    return DriveFolderSelection('new-id', name);
+  }
 
   @override
   Future<void> startBackup({
@@ -54,7 +78,8 @@ class _DateFilterController extends _TestController {
 }
 
 void main() {
-  testWidgets('each manual backup asks for its own destination', (tester) async {
+
+  testWidgets('manual destination chooser has recent folders and create action', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final controller = _DestinationController();
@@ -63,7 +88,10 @@ void main() {
     await tester.tap(find.text('Back up entire gallery'));
     await tester.pumpAndSettle();
     expect(find.text('Choose backup destination'), findsOneWidget);
-    expect(find.textContaining('Every accessible photo'), findsOneWidget);
+    expect(find.text('Browse existing folders'), findsOneWidget);
+    expect(find.text('Create a new folder'), findsOneWidget);
+    expect(find.text('Gaythorne'), findsOneWidget);
+    expect(find.text('CSI'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(controller.starts, isEmpty);
@@ -73,26 +101,44 @@ void main() {
     await tester.tap(find.text('Back up 2 selected'));
     await tester.pumpAndSettle();
     expect(find.textContaining('2 selected photos and videos'), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField), 'Holiday photos');
-    await tester.tap(find.text('Use named folder'));
+    await tester.tap(find.text('Gaythorne'));
     await tester.pumpAndSettle();
-    expect(controller.starts, [('Holiday photos', true)]);
+    expect(find.text('Confirm backup destination'), findsOneWidget);
+    expect(find.textContaining('Google Drive / Gaythorne'), findsOneWidget);
+    await tester.tap(find.text('Start backup'));
+    await tester.pumpAndSettle();
+    expect(controller.starts, [('Gaythorne', true)]);
+    expect(controller.remembered, ['gaythorne-id']);
 
     await tester.tap(find.text('Back up 2 selected'));
     await tester.pumpAndSettle();
-    expect(tester.widget<TextFormField>(find.byType(TextFormField)).initialValue, 'Cloud Photo Vault');
+    await tester.tap(find.text('CSI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start backup'));
+    await tester.pumpAndSettle();
+    expect(controller.starts, [('Gaythorne', true), ('CSI', true)]);
   });
 
-  testWidgets('manual backup offers an existing Drive folder picker', (tester) async {
+  testWidgets('create Drive folder option can create in My Drive', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final controller = _DestinationController();
     await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+
     await tester.tap(find.text('Back up entire gallery'));
     await tester.pumpAndSettle();
-    expect(find.text('Browse existing Drive folder'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Create a new folder'));
     await tester.pumpAndSettle();
+    expect(find.text('Create Drive folder'), findsOneWidget);
+    expect(find.text('Choose parent'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), 'Family photos');
+    await tester.tap(find.text('Create in My Drive'));
+    await tester.pumpAndSettle();
+    expect(controller.created, ['Family photos']);
+    expect(find.text('Confirm backup destination'), findsOneWidget);
+    await tester.tap(find.text('Start backup'));
+    await tester.pumpAndSettle();
+    expect(controller.starts, [('Family photos', false)]);
   });
 
   testWidgets('backup failures list the file and the reported reason', (tester) async {
