@@ -64,6 +64,7 @@ class BackupEngine {
     AssetEntity asset,
     String name,
     String? destination,
+    String? existingFolderId,
     Map<(int, int), String> folders,
   ) async {
     if (asset.type != AssetType.image && asset.type != AssetType.video) return false;
@@ -102,6 +103,7 @@ class BackupEngine {
       mimeType: guessMime(name, asset.type),
       takenAt: asset.createDateTime,
       destination: destination,
+      existingFolderId: existingFolderId,
       folders: folders,
     );
     // A second independent GET avoids relying solely on upload response metadata.
@@ -122,6 +124,7 @@ class BackupEngine {
   Future<BackupProgress> run({
     List<AssetEntity>? selected,
     String? destination,
+    String? existingFolderId,
     void Function(BackupFailure)? onFailure,
     int? maximum,
     int startPage = 0,
@@ -167,7 +170,8 @@ class BackupEngine {
           final name = asset.title ?? await asset.titleAsync;
           if (name.isNotEmpty) title = name;
           onProgress?.call(status(title));
-          if (await _backupOne(asset, title, destination, folders)) {
+          if (await _backupOne(
+              asset, title, destination, existingFolderId, folders)) {
             uploaded++;
           } else {
             skipped++;
