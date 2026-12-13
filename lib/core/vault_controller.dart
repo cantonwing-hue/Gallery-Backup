@@ -124,6 +124,9 @@ class VaultController extends ChangeNotifier {
     notice = 'Checking Drive folder and uploading a 4-byte test file…';
     notifyListeners();
     try {
+      // The user tapped Test, so requesting consent here is safe. The Drive
+      // gateway deliberately never prompts during the background worker.
+      await drive.ensureDriveAuthorizationInteractively();
       final result = await drive.testWriteAccess();
       driveWriteTestPassed = true;
       driveTestPath = '${result.folderPath} (folder ID: ${result.folderId})';
@@ -237,6 +240,9 @@ class VaultController extends ChangeNotifier {
         return;
       }
       lastSelectedBatch = const {};
+      // This is a manual user action. Re-request Drive authorisation when
+      // Android restored Google sign-in without the Drive OAuth grant.
+      await drive.ensureDriveAuthorizationInteractively();
       final result = await engine.run(
         selected: list,
         destination: destination,
