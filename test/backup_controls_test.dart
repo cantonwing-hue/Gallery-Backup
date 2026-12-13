@@ -60,7 +60,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('2 selected photos and videos'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField), 'Holiday photos');
-    await tester.tap(find.text('Start backup'));
+    await tester.tap(find.text('Use named folder'));
     await tester.pumpAndSettle();
     expect(controller.starts, [('Holiday photos', true)]);
 
