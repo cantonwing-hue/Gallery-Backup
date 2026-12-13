@@ -131,6 +131,42 @@ void main() {
     expect(find.text('Keep originals'), findsOneWidget);
   });
 
+  testWidgets('safe cleanup Select all picks every available item but does not move them', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = _TestController()
+      ..readyForCleanup = List.generate(
+        4,
+        (i) => BackupRecord(
+          assetId: 'photo-$i',
+          accountId: 'account',
+          driveFileId: 'drive-$i',
+          md5: 'example',
+          bytes: 1024,
+          originalName: 'photo-$i.jpg',
+          verifiedAt: DateTime.utc(2026),
+        ),
+      );
+    await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+    await tester.tap(find.text('Clean up'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('0 selected · 4 available for review'), findsOneWidget);
+    await tester.tap(find.text('Select all (4)'));
+    await tester.pumpAndSettle();
+    expect(find.text('4 selected · 4 available for review'), findsOneWidget);
+    expect(find.text('Review & move 4 to Bin'), findsOneWidget);
+    // Selecting all is not a delete action: every item is still available.
+    expect(controller.readyForCleanup.length, 4);
+
+    await tester.tap(find.text('Clear selection'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 selected · 4 available for review'), findsOneWidget);
+    expect(find.text('Review & move 0 to Bin'), findsOneWidget);
+  });
+
   testWidgets('Photos keeps a determinate progress bar for selected backup', (
     tester,
   ) async {
