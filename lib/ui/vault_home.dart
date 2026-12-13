@@ -127,7 +127,7 @@ class _VaultHomeState extends State<VaultHome> {
           SizedBox(width: double.infinity, child: OutlinedButton.icon(
             onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
             icon: const Icon(Icons.fact_check_outlined),
-            label: const Text('Test Google Drive write access'),
+            label: const Text('Grant permission & test Drive'),
           )),
           if (c.driveTestPath != null)
             SelectableText('Verified backup destination: ${c.driveTestPath}',
@@ -258,8 +258,10 @@ class _VaultHomeState extends State<VaultHome> {
             onChanged: (value) => folder = value,
             maxLength: 120,
             decoration: const InputDecoration(
-              labelText: 'Folder name in My Drive',
-              helperText: 'Files are organised by year and month.',
+              labelText: 'New backup folder name in My Drive',
+              helperText: 'Creates or reuses an app-owned folder with this name. '
+                  'Browsing any existing Drive folder is not available yet.',
+              helperMaxLines: 3,
               helperMaxLines: 2,
             ),
           ),
@@ -538,7 +540,7 @@ class _VaultHomeState extends State<VaultHome> {
           OutlinedButton.icon(
             onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
             icon: const Icon(Icons.fact_check_outlined),
-            label: const Text('Test Google Drive write access'),
+            label: const Text('Grant permission & test Drive'),
           ),
           if (c.driveTestPath != null)
             SelectableText(c.driveTestPath!, style: const TextStyle(fontSize: 11)),
