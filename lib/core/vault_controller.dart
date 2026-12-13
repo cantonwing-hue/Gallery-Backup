@@ -164,6 +164,35 @@ class VaultController extends ChangeNotifier {
     }
   }
 
+  /// UI-only folder operations. Never mutate the automatic backup folder.
+  Future<List<DriveFolderSelection>> recentUploadFolders() =>
+      drive.recentUploadFolders();
+
+  Future<void> rememberUploadFolder(DriveFolderSelection folder) =>
+      drive.rememberUploadFolder(folder);
+
+  Future<DriveFolderSelection?> createDriveUploadFolder({
+    required String name,
+    String? parentId,
+  }) async {
+    if (busy || backingUp || !connected) return null;
+    busy = true;
+    notifyListeners();
+    try {
+      final folder = await drive.createBackupFolder(
+        name: name, parentId: parentId,
+      );
+      notice = 'Created Google Drive folder "${folder.name}".';
+      return folder;
+    } catch (error) {
+      notice = 'Could not create Drive folder: ${backupFailureReason(error)}';
+      return null;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> disconnect() async {
     await drive.disconnect();
     driveWriteTestPassed = false;
