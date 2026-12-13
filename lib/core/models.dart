@@ -57,6 +57,7 @@ class BackupProgress {
   final int errors;
   final String currentFile;
   final int nextPage;
+  final bool pausedForNetwork;
 
   const BackupProgress({
     required this.done,
@@ -66,6 +67,7 @@ class BackupProgress {
     required this.errors,
     required this.currentFile,
     this.nextPage = 0,
+    this.pausedForNetwork = false,
   });
 
   double get fraction => total == 0 ? 0 : done / total;

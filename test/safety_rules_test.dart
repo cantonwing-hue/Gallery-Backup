@@ -1,9 +1,40 @@
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
 import 'package:cloud_photo_vault/core/media_backup.dart';
+import 'package:cloud_photo_vault/core/drive_gateway.dart';
 import 'package:cloud_photo_vault/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 void main() {
+  test('SocketException and nested Drive socket failure pause a batch', () {
+    const direct = SocketException('Failed host lookup: www.googleapis.com');
+    const nested = DriveBackupException(
+      'Check selected Drive folder permission',
+      direct,
+    );
+    expect(isNetworkInterruption(direct), isTrue);
+    expect(isNetworkInterruption(nested), isTrue);
+    expect(isNetworkInterruption(
+      http.ClientException(
+        "SocketException: Failed host lookup: 'www.googleapis.com'",
+      ),
+    ), isTrue);
+    expect(isNetworkInterruption(
+      http.ClientException('HTTP 403 Permission Denied'),
+    ), isFalse);
+    expect(isNetworkInterruption(
+      const DriveBackupException('Create Drive folder', '403 forbidden'),
+    ), isFalse);
+  });
+
+  test('stage diagnostics never hide a nested Drive failure', () {
+    const error = DriveBackupException('Create Drive folder', '403 Permission denied');
+    expect(backupFailureReason(error), contains('Create Drive folder'));
+    expect(backupFailureReason(error), contains('403 Permission denied'));
+  });
   group('remote verification gating trash', () {
     test('valid same size and MD5 is allowed', () {
       expect(cloudCopyMatches(

@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:googleapis/drive/v3.dart' show DetailedApiRequestError;
 import 'package:photo_manager/photo_manager.dart';
+import 'package:http/http.dart' as http;
 
 import 'backup_database.dart';
 import 'drive_gateway.dart';
@@ -47,11 +48,32 @@ Future<bool> isOnUnmeteredNetwork() async {
 
 String backupFailureReason(Object error) => switch (error) {
   DetailedApiRequestError() => 'Google Drive (HTTP ${error.status}): ${error.message}',
+  DriveBackupException() => '${error.stage}: ${backupFailureReason(error.cause)}',
   SocketException() => 'Network connection failed: ${error.message}',
   FileSystemException() => 'Unable to read the phone file: ${error.message}',
   StateError() => error.message,
   _ => error.toString(),
 };
+
+/// DNS failures and broken sockets should pause the batch rather than
+/// generate hundreds of identical failed attempts while offline.
+bool isNetworkInterruption(Object error) => switch (error) {
+  SocketException() => true,
+  DriveBackupException() => isNetworkInterruption(error.cause),
+  http.ClientException() => _isNetworkErrorMessage(error.message),
+  _ => false,
+};
+
+bool _isNetworkErrorMessage(String message) {
+  final text = message.toLowerCase();
+  return text.contains('socketexception') ||
+      text.contains('failed host lookup') ||
+      text.contains('connection reset') ||
+      text.contains('connection refused') ||
+      text.contains('connection closed') ||
+      text.contains('network is unreachable') ||
+      text.contains('write failed');
+}
 
 class BackupEngine {
   final BackupDatabase database;
@@ -63,19 +85,30 @@ class BackupEngine {
     AssetEntity asset,
     String name,
     String? destination,
+    String? existingFolderId,
     Map<(int, int), String> folders,
   ) async {
     if (asset.type != AssetType.image && asset.type != AssetType.video) return false;
     final account = drive.account;
     if (account == null) throw StateError('Connect Google Drive first.');
 
-    final original = await asset.originFile;
+    final File? original;
+    try {
+      original = await asset.originFile;
+    } catch (error) {
+      throw DriveBackupException('Read original photo from Android', error);
+    }
     if (original == null || !await original.exists()) {
       throw StateError('Cannot access the original file.');
     }
     final size = await original.length();
     if (size == 0) throw StateError('Empty file: skipped for safety.');
-    final hash = await fileMd5(original);
+    final String hash;
+    try {
+      hash = await fileMd5(original);
+    } catch (error) {
+      throw DriveBackupException('Calculate original photo checksum', error);
+    }
     if (destination == null) {
       final previous = await database.get(asset.id, account.id);
       if (previous != null && previous.md5 == hash && previous.bytes == size) {
@@ -91,6 +124,7 @@ class BackupEngine {
       mimeType: guessMime(name, asset.type),
       takenAt: asset.createDateTime,
       destination: destination,
+      existingFolderId: existingFolderId,
       folders: folders,
     );
     // A second independent GET avoids relying solely on upload response metadata.
@@ -111,6 +145,7 @@ class BackupEngine {
   Future<BackupProgress> run({
     List<AssetEntity>? selected,
     String? destination,
+    String? existingFolderId,
     void Function(BackupFailure)? onFailure,
     int? maximum,
     int startPage = 0,
@@ -132,6 +167,8 @@ class BackupEngine {
     }
 
     var done = 0, uploaded = 0, skipped = 0, errors = 0;
+    var consecutiveNetworkErrors = 0;
+    var pausedForNetwork = false;
     final folders = <(int, int), String>{};
     try {
       final allCount = selected != null ? selected.length : await PhotoManager.getAssetCount();
@@ -145,6 +182,7 @@ class BackupEngine {
         done: done, total: total, uploaded: uploaded,
         skipped: skipped, errors: errors, currentFile: name,
         nextPage: nextPage,
+        pausedForNetwork: pausedForNetwork,
       );
 
       onProgress?.call(status('Preparing files'));
@@ -156,14 +194,24 @@ class BackupEngine {
           final name = asset.title ?? await asset.titleAsync;
           if (name.isNotEmpty) title = name;
           onProgress?.call(status(title));
-          if (await _backupOne(asset, title, destination, folders)) {
+          if (await _backupOne(
+              asset, title, destination, existingFolderId, folders)) {
             uploaded++;
           } else {
             skipped++;
           }
+          consecutiveNetworkErrors = 0;
         } catch (error) {
           errors++;
           onFailure?.call(BackupFailure(title, backupFailureReason(error)));
+          if (isNetworkInterruption(error)) {
+            consecutiveNetworkErrors++;
+            if (consecutiveNetworkErrors >= 2) {
+              pausedForNetwork = true;
+            }
+          } else {
+            consecutiveNetworkErrors = 0;
+          }
         } finally {
           done++;
           onProgress?.call(status(done == total ? 'Finishing backup' : title));
@@ -174,10 +222,11 @@ class BackupEngine {
         for (final asset in selected) {
           if (cancelled?.call() == true || (maximum != null && done >= maximum)) break;
           await process(asset);
+          if (pausedForNetwork) break;
         }
       } else {
         var page = startPage;
-        while (done < total && cancelled?.call() != true) {
+        while (done < total && cancelled?.call() != true && !pausedForNetwork) {
           final assets = await PhotoManager.getAssetListPaged(
             page: page++, pageCount: pageSize,
           );
@@ -188,8 +237,12 @@ class BackupEngine {
           for (final asset in assets) {
             if (done >= total || cancelled?.call() == true) break;
             await process(asset);
+            if (pausedForNetwork) break;
           }
-          nextPage = page * pageSize >= allCount ? 0 : page;
+          // When a page was interrupted, restart it rather than skip images.
+          // Remote appProperties safely deduplicate verified prior uploads.
+          nextPage = pausedForNetwork ? page - 1
+              : (page * pageSize >= allCount ? 0 : page);
         }
       }
       return status('Completed');

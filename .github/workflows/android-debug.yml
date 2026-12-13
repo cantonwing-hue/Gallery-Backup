@@ -1,6 +1,7 @@
 name: Android debug APK
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       google_web_client_id:
@@ -16,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      GOOGLE_WEB_CLIENT_ID: ${{ inputs.google_web_client_id || vars.GOOGLE_WEB_CLIENT_ID }}
+      GOOGLE_WEB_CLIENT_ID: ${{ inputs.google_web_client_id || vars.GOOGLE_WEB_CLIENT_ID || '115046331697-fshouslt1k3s875p0jmipa2mdfpld2nv.apps.googleusercontent.com' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -55,7 +56,8 @@ jobs:
             exit 1
           fi
           if [[ -z "$GOOGLE_WEB_CLIENT_ID" ]]; then
-            echo "::warning::GOOGLE_WEB_CLIENT_ID is unset. This APK can be installed, but Drive sign-in will be unavailable."
+            echo "::error::Missing GOOGLE_WEB_CLIENT_ID. Set it under Settings > Secrets and variables > Actions > Variables or supply the Web OAuth client ID in Run workflow. Refusing to build an APK that cannot connect to Google Drive."
+            exit 1
           elif [[ ! "$GOOGLE_WEB_CLIENT_ID" =~ ^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$ ]]; then
             echo "::error::GOOGLE_WEB_CLIENT_ID must be a Web OAuth client ID."
             exit 1
@@ -74,9 +76,6 @@ jobs:
           mkdir -p apk-artifact
           cp build/app/outputs/flutter-apk/app-debug.apk apk-artifact/cloud-photo-vault-debug.apk
           "$signer" verify --print-certs apk-artifact/cloud-photo-vault-debug.apk | tee apk-artifact/signing-certificate.txt
-          if [[ -z "$GOOGLE_WEB_CLIENT_ID" ]]; then
-            echo 'Drive sign-in unavailable in this APK. Set GOOGLE_WEB_CLIENT_ID and rerun.' >> "$GITHUB_STEP_SUMMARY"
-          fi
           cat apk-artifact/signing-certificate.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

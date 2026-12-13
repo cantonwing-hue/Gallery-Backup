@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import 'active_upload_service.dart';
 import 'auto_backup.dart';
 import 'backup_database.dart';
 import 'drive_gateway.dart';
@@ -18,6 +21,8 @@ class VaultController extends ChangeNotifier {
   bool autoEnabled = false;
   bool wifiOnly = true;
   String notice = '';
+  bool driveWriteTestPassed = false;
+  String? driveTestPath;
   BackupProgress? progress;
   final backupFailures = <BackupFailure>[];
   int totalPhotos = 0;
@@ -45,16 +50,21 @@ class VaultController extends ChangeNotifier {
     return FilterOptionGroup(
       orders: [OrderOption(asc: oldestFirst)],
       createTimeCond: date == null ? null : DateTimeCond(
-        min: DateTime(date.year, date.month),
-        max: DateTime(date.year, date.month + 1).subtract(const Duration(milliseconds: 1)),
+        // Filter one calendar day, not a whole month. Use local times
+        // so photos taken around midnight appear on the intended day.
+        min: DateTime(date.year, date.month, date.day),
+        max: DateTime(date.year, date.month, date.day + 1)
+            .subtract(const Duration(milliseconds: 1)),
       ),
     );
   }
 
-  Future<void> changeGallery({required bool oldest, DateTime? month}) async {
+  Future<void> changeGallery({required bool oldest, DateTime? date}) async {
     if (busy || loadingPhotos || backingUp) return;
     oldestFirst = oldest;
-    galleryDate = month;
+    galleryDate = date == null
+        ? null
+        : DateTime(date.year, date.month, date.day);
     await scanPhotos();
   }
 
@@ -102,7 +112,9 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
     try {
       await drive.connectInteractively();
-      notice = 'Connected to ${drive.account!.email}';
+      driveWriteTestPassed = false;
+      driveTestPath = null;
+      notice = 'Signed in to ${drive.account!.email}. Test Drive write access to verify backup permissions.';
       await refreshCounts();
     } catch (error) {
       notice = 'Google connection failed: $error';
@@ -112,8 +124,79 @@ class VaultController extends ChangeNotifier {
     }
   }
 
+  Future<void> testDriveWriteAccess() async {
+    if (!connected || busy || backingUp) return;
+    busy = true;
+    driveWriteTestPassed = false;
+    driveTestPath = null;
+    notice = 'Checking Drive folder and uploading a 4-byte test file…';
+    notifyListeners();
+    try {
+      // The user tapped Test, so requesting consent here is safe. The Drive
+      // gateway deliberately never prompts during the background worker.
+      await drive.ensureDriveAuthorizationInteractively();
+      final result = await drive.testWriteAccess();
+      driveWriteTestPassed = true;
+      driveTestPath = '${result.folderPath} (folder ID: ${result.folderId})';
+      notice = 'Drive write test passed for ${result.email}. Upload, read-back, MD5 and size verified.';
+    } catch (error) {
+      notice = 'Drive write test failed: ${backupFailureReason(error)}';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Manual picker selection is scoped to a single upload batch.
+  /// The default folder used by periodic backup is unchanged.
+  Future<DriveFolderSelection?> pickExistingUploadFolder() async {
+    if (busy || backingUp || !connected) return null;
+    busy = true;
+    notifyListeners();
+    try {
+      return await drive.pickExistingFolder();
+    } catch (error) {
+      notice = 'Could not select Drive folder: ${backupFailureReason(error)}';
+      return null;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// UI-only folder operations. Never mutate the automatic backup folder.
+  Future<List<DriveFolderSelection>> recentUploadFolders() =>
+      drive.recentUploadFolders();
+
+  Future<void> rememberUploadFolder(DriveFolderSelection folder) =>
+      drive.rememberUploadFolder(folder);
+
+  Future<DriveFolderSelection?> createDriveUploadFolder({
+    required String name,
+    String? parentId,
+  }) async {
+    if (busy || backingUp || !connected) return null;
+    busy = true;
+    notifyListeners();
+    try {
+      final folder = await drive.createBackupFolder(
+        name: name, parentId: parentId,
+      );
+      notice = 'Created Google Drive folder "${folder.name}".';
+      return folder;
+    } catch (error) {
+      notice = 'Could not create Drive folder: ${backupFailureReason(error)}';
+      return null;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> disconnect() async {
     await drive.disconnect();
+    driveWriteTestPassed = false;
+    driveTestPath = null;
     _selectedAssets.clear();
     lastSelectedBatch = const {};
     readyForCleanup.clear();
@@ -194,7 +277,11 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startBackup({required String destination, bool selectedOnly = false}) async {
+  Future<void> startBackup({
+    required String destination,
+    String? existingFolderId,
+    bool selectedOnly = false,
+  }) async {
     if (backingUp || busy) return;
     backingUp = true;
     _cancel = false;
@@ -202,6 +289,8 @@ class VaultController extends ChangeNotifier {
     backupFailures.clear();
     notice = '';
     notifyListeners();
+    var serviceActive = false;
+    var lastNotificationAt = 0;
     try {
       final list = selectedOnly
           ? _selectedAssets.values.toList()
@@ -211,24 +300,78 @@ class VaultController extends ChangeNotifier {
         return;
       }
       lastSelectedBatch = const {};
+      // This is a manual user action. Re-request Drive authorisation when
+      // Android restored Google sign-in without the Drive OAuth grant.
+      await drive.ensureDriveAuthorizationInteractively();
+      // Start while the user is actively in the app. Android restricts
+      // starting foreground services once the app is already backgrounded.
+      // If this fails, do not silently start an unprotected long upload.
+      await ActiveUploadService.start(destination: destination);
+      serviceActive = true;
       final result = await engine.run(
         selected: list,
         destination: destination,
+        existingFolderId: existingFolderId,
         onFailure: backupFailures.add,
         wifiOnly: wifiOnly,
         cancelled: () => _cancel,
-        onProgress: (p) { progress = p; notifyListeners(); },
+        onProgress: (p) {
+          progress = p;
+          notifyListeners();
+          if (serviceActive) {
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (now - lastNotificationAt >= 900 || p.done == p.total) {
+              lastNotificationAt = now;
+              // Notification failures never mark a remote backup as verified.
+              unawaited(
+                ActiveUploadService.progress(
+                  done: p.done,
+                  total: p.total,
+                  uploaded: p.uploaded,
+                  destination: destination,
+                ).catchError((Object error) {
+                  debugPrint('Unable to update backup notification: $error');
+                }),
+              );
+            }
+          }
+        },
       );
       if (list != null) {
         lastSelectedBatch = list.take(result.done).map((asset) => asset.id).toSet();
       }
-      notice = 'Finished: ${result.uploaded} uploaded, ${result.skipped} already safe, ${result.errors} errors';
+      notice = result.pausedForNetwork
+          ? 'Paused: internet/DNS connection lost. ${result.uploaded} uploaded, '
+              '${result.errors} failed. Processed ${result.done} of '
+              '${result.total}. Check connection and retry.'
+          : 'Finished: ${result.uploaded} uploaded, '
+              '${result.skipped} already safe, ${result.errors} errors';
       await settings.setLastRun(notice);
-      _selectedAssets.clear();
+      // Keep the original manual selection whenever anything failed or
+      // stopped, so users can retry the same batch without selecting again.
+      // Verified remote copies are detected during a retry.
+      if (result.errors == 0 && !_cancel && !result.pausedForNetwork) {
+        _selectedAssets.clear();
+      }
       await refreshCounts();
     } catch (error) {
       notice = 'Backup stopped: $error';
     } finally {
+      if (serviceActive) {
+        final p = progress;
+        try {
+          await ActiveUploadService.finish(
+            title: (p?.errors ?? 0) > 0 || _cancel
+                ? 'Cloud Photo Vault · Backup paused'
+                : 'Cloud Photo Vault · Backup finished',
+            detail: notice.isEmpty
+                ? 'Back up checked ${p?.done ?? 0} files.'
+                : notice,
+          );
+        } catch (error) {
+          debugPrint('Unable to stop backup notification: $error');
+        }
+      }
       backingUp = false;
       notifyListeners();
     }
@@ -245,21 +388,37 @@ class VaultController extends ChangeNotifier {
   Future<int> trashRecords(List<BackupRecord> records) async {
     if (busy || backingUp) return 0;
     busy = true;
+    var moved = 0;
+    notice = 'Rechecking each original and its Google Drive copy. '
+        'Nothing will move to Bin unless both match.';
     notifyListeners();
     try {
       // 40 at a time avoids an enormous native permission confirmation request.
-      var moved = 0;
       for (var offset = 0; offset < records.length; offset += 40) {
         final chunk = records.skip(offset).take(40).toList();
-        moved += (await engine.moveVerifiedToTrash(chunk)).length;
+        final movedInChunk = await engine.moveVerifiedToTrash(chunk);
+        moved += movedInChunk.length;
+        notice = '$moved moved to Android Bin; verifying remaining items…';
+        notifyListeners();
       }
-      notice = '$moved verified items moved to Android Bin';
+      notice = '$moved verified items moved to Android Bin. '
+          'Any skipped items were kept on your phone.';
       await refreshCounts();
       return moved;
     } catch (error) {
-      notice = 'No further items moved: $error';
+      // A socket/DNS failure is NOT proof that an uploaded Drive copy is
+      // missing. Keep everything not freshly verified, and never bypass MD5.
+      if (isNetworkInterruption(error)) {
+        notice = 'Clean-up paused: Google Drive is unreachable (network/DNS). '
+            '$moved already moved to Bin; all remaining originals are kept. '
+            'Check Wi-Fi or mobile data, then retry verification.';
+      } else {
+        notice = 'Clean-up stopped after $moved moved to Bin: '
+            '${backupFailureReason(error)}. Other originals are kept.';
+      }
+      // Preserve the actual count moved by any completed Android batch.
       await refreshCounts();
-      return 0;
+      return moved;
     } finally {
       busy = false;
       notifyListeners();

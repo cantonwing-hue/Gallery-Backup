@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../core/drive_gateway.dart';
 import '../core/models.dart';
 import '../core/vault_controller.dart';
 
@@ -109,7 +110,7 @@ class _VaultHomeState extends State<VaultHome> {
           const Icon(Icons.cloud_rounded, color: _teal),
           const SizedBox(width: 9),
           const Expanded(child: Text('Google Drive', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: _ink))),
-          _statusChip(c.connected ? 'Connected' : 'Not connected', c.connected),
+          _statusChip(c.driveWriteTestPassed ? 'Drive tested' : (c.connected ? 'Signed in' : 'Not connected'), c.driveWriteTestPassed),
         ]),
         const SizedBox(height: 12),
         Text(c.email ?? 'Connect your own Google account. No developer storage or server.',
@@ -122,6 +123,17 @@ class _VaultHomeState extends State<VaultHome> {
             trailing: const Icon(Icons.edit_outlined),
             onTap: c.busy || c.backingUp ? null : () => _chooseBackupFolder(c),
           ),
+        if (c.connected) ...[
+          const SizedBox(height: 8),
+          SizedBox(width: double.infinity, child: OutlinedButton.icon(
+            onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Grant permission & test Drive'),
+          )),
+          if (c.driveTestPath != null)
+            SelectableText('Verified backup destination: ${c.driveTestPath}',
+              style: const TextStyle(fontSize: 11, color: _teal)),
+        ],
         if (!c.connected) ...[
           const SizedBox(height: 14),
           FilledButton.icon(onPressed: c.busy ? null : c.connect,
@@ -223,53 +235,312 @@ class _VaultHomeState extends State<VaultHome> {
     );
   }
 
+
   Future<void> _chooseBackupFolder(
     VaultController c, {
     bool? selectedOnly,
   }) async {
+    if (selectedOnly != null) {
+      await _chooseManualDestination(c, selectedOnly: selectedOnly);
+      return;
+    }
+    // The automatic backup folder remains an app-owned named folder.
     var folder = c.backupFolder;
-    final selection = selectedOnly;
-    final scope = selection == true
-        ? '${c.selected.length} selected photos and videos'
-        : 'Every accessible photo and video';
     final choice = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(selection == null ? 'Default backup folder' : 'Choose backup destination'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (selection != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text('$scope\n${c.email} · My Drive'),
-            ),
-          TextFormField(
-            initialValue: folder,
-            onChanged: (value) => folder = value,
-            maxLength: 120,
-            decoration: const InputDecoration(
-              labelText: 'Folder name in My Drive',
-              helperText: 'Files are organised by year and month.',
-              helperMaxLines: 2,
-            ),
+        title: const Text('Automatic backup folder'),
+        content: TextFormField(
+          initialValue: folder,
+          maxLength: 120,
+          onChanged: (text) => folder = text,
+          decoration: const InputDecoration(
+            labelText: 'Folder name in My Drive',
+            helperText: 'Automatic backups use this folder and organise '
+                'photos by year and month.',
+            helperMaxLines: 3,
           ),
-        ]),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
             onPressed: () {
-              if (folder.trim().isNotEmpty) Navigator.pop(dialogContext, folder.trim());
+              if (folder.trim().isNotEmpty) {
+                Navigator.pop(dialogContext, folder.trim());
+              }
             },
-            child: Text(selection == null ? 'Save default' : 'Start backup'),
+            child: const Text('Save default'),
           ),
         ],
       ),
     );
-    if (choice == null || !mounted) return;
-    if (selection == null) {
-      await c.changeBackupFolder(choice);
-    } else {
-      await c.startBackup(destination: choice, selectedOnly: selection);
+    if (choice != null && mounted) await c.changeBackupFolder(choice);
+  }
+
+  Widget _destinationTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 9),
+    child: Material(
+      color: const Color(0xFFF5F9F7),
+      borderRadius: BorderRadius.circular(14),
+      child: ListTile(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFFD9E9E3)),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        leading: Icon(icon, color: _teal, size: 27),
+        title: Text(title, style: const TextStyle(
+          fontSize: 15, fontWeight: FontWeight.w700, color: _ink,
+        )),
+        subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
+        trailing: const Icon(Icons.chevron_right_rounded, color: _teal),
+        onTap: onTap,
+      ),
+    ),
+  );
+
+  /// Manual backups can use an existing folder, create a child folder, or
+  /// reuse a recent choice. This doesn't change the auto-backup destination.
+  Future<void> _chooseManualDestination(
+    VaultController c, {
+    required bool selectedOnly,
+  }) async {
+    final scope = selectedOnly
+        ? '${c.selected.length} selected photos and videos'
+        : 'your entire accessible gallery';
+    final recent = await c.recentUploadFolders();
+    if (!mounted) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            20, 4, 20, MediaQuery.viewInsetsOf(sheetContext).bottom + 22,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Choose backup destination', style: TextStyle(
+                fontSize: 23, fontWeight: FontWeight.w900, color: _ink,
+              )),
+              const SizedBox(height: 6),
+              Text('Back up $scope', style: const TextStyle(
+                color: Colors.black54, fontSize: 14,
+              )),
+              Text(c.email ?? 'Google Drive', style: const TextStyle(
+                color: Colors.black54, fontSize: 12,
+              )),
+              const SizedBox(height: 18),
+              if (recent.isNotEmpty) ...[
+                const Text('RECENT FOLDERS', style: TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w800,
+                  color: _teal, letterSpacing: 1.1,
+                )),
+                const SizedBox(height: 9),
+                for (var i = 0; i < recent.length; i++)
+                  _destinationTile(
+                    icon: Icons.folder_rounded,
+                    title: recent[i].name,
+                    subtitle: 'Tap to back up directly to this Drive folder',
+                    onTap: () => Navigator.pop(sheetContext, 'recent:$i'),
+                  ),
+                const SizedBox(height: 10),
+              ],
+              const Text('CHOOSE A LOCATION', style: TextStyle(
+                fontSize: 11, fontWeight: FontWeight.w800,
+                color: _teal, letterSpacing: 1.1,
+              )),
+              const SizedBox(height: 9),
+              _destinationTile(
+                icon: Icons.drive_folder_upload_rounded,
+                title: 'Browse existing folders',
+                subtitle: 'Open the Google Drive folder picker',
+                onTap: () => Navigator.pop(sheetContext, 'existing'),
+              ),
+              _destinationTile(
+                icon: Icons.create_new_folder_outlined,
+                title: 'Create a new folder',
+                subtitle: 'Create in My Drive or inside a chosen folder',
+                onTap: () => Navigator.pop(sheetContext, 'create'),
+              ),
+              _destinationTile(
+                icon: Icons.auto_awesome_mosaic_outlined,
+                title: 'Use automatic backup folder',
+                subtitle: 'My Drive / ${c.backupFolder} / Year / Month',
+                onTap: () => Navigator.pop(sheetContext, 'default'),
+              ),
+              const SizedBox(height: 5),
+              const Text(
+                'The Google Drive picker is supplied by Google. '
+                'Your recent folders and new-folder options live in this app.',
+                style: TextStyle(fontSize: 11, color: Colors.black54),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(sheetContext),
+                  child: const Text('Cancel'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+
+    if (action == 'default') {
+      await _confirmManualBackup(c,
+          scope: scope, folder: null, selectedOnly: selectedOnly);
+      return;
     }
+
+    DriveFolderSelection? folder;
+    if (action == 'existing') {
+      folder = await c.pickExistingUploadFolder();
+    } else if (action == 'create') {
+      folder = await _createDriveFolder(c);
+    } else if (action.startsWith('recent:')) {
+      final index = int.tryParse(action.substring(7));
+      if (index != null && index >= 0 && index < recent.length) {
+        folder = recent[index];
+      }
+    }
+    if (folder == null || !mounted) return;
+    await _confirmManualBackup(c,
+        scope: scope, folder: folder, selectedOnly: selectedOnly);
+  }
+
+  Future<DriveFolderSelection?> _createDriveFolder(VaultController c) async {
+    var name = '';
+    final choice = await showDialog<({String name, bool chooseParent})>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Create Drive folder'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Give your folder a name, then choose where to create it.'),
+            const SizedBox(height: 12),
+            TextFormField(
+              autofocus: true,
+              maxLength: 120,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'New folder name',
+                hintText: 'e.g. Gaythorne Events',
+                prefixIcon: Icon(Icons.folder_outlined),
+              ),
+              onChanged: (value) => name = value,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              if (name.trim().isNotEmpty) {
+                Navigator.pop(dialogContext,
+                    (name: name.trim(), chooseParent: true));
+              }
+            },
+            child: const Text('Choose parent'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (name.trim().isNotEmpty) {
+                Navigator.pop(dialogContext,
+                    (name: name.trim(), chooseParent: false));
+              }
+            },
+            child: const Text('Create in My Drive'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return null;
+    String? parentId;
+    if (choice.chooseParent) {
+      final parent = await c.pickExistingUploadFolder();
+      if (parent == null || !mounted) return null;
+      parentId = parent.id;
+    }
+    return c.createDriveUploadFolder(name: choice.name, parentId: parentId);
+  }
+
+  Future<void> _confirmManualBackup(
+    VaultController c, {
+    required String scope,
+    required DriveFolderSelection? folder,
+    required bool selectedOnly,
+  }) async {
+    if (!mounted) return;
+    final label = folder == null
+        ? 'My Drive / ${c.backupFolder} / Year / Month'
+        : 'Google Drive / ${folder.name}';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirm backup destination'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.folder_copy_outlined, size: 43, color: _teal),
+            const SizedBox(height: 12),
+            Text(label, textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w800, color: _ink)),
+            const SizedBox(height: 9),
+            Text('Back up $scope here? '
+                'Your automatic backup location stays unchanged.',
+                textAlign: TextAlign.center),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Start backup'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (folder != null) {
+      // A recent folder stays a shortcut, never an automatic selection.
+      try {
+        await c.rememberUploadFolder(folder);
+      } catch (_) {
+        // A preferences failure must not prevent an explicitly approved backup.
+      }
+    }
+    await c.startBackup(
+      destination: folder?.name ?? c.backupFolder,
+      existingFolderId: folder?.id,
+      selectedOnly: selectedOnly,
+    );
   }
 
   Future<void> _showBackupFailures(List<BackupFailure> failures) async {
@@ -300,18 +571,18 @@ class _VaultHomeState extends State<VaultHome> {
     );
   }
 
-  Future<void> _chooseGalleryMonth(VaultController c) async {
+  Future<void> _chooseGalleryDate(VaultController c) async {
     final now = DateTime.now();
     final date = await showDatePicker(
       context: context,
-      helpText: 'Choose any date in the month to show',
+      helpText: 'Choose a day to show',
       initialDate: c.galleryDate ?? now,
       firstDate: DateTime(1970),
       lastDate: now,
-      initialDatePickerMode: DatePickerMode.year,
+      initialDatePickerMode: DatePickerMode.day,
     );
     if (date != null && mounted) {
-      await c.changeGallery(oldest: c.oldestFirst, month: date);
+      await c.changeGallery(oldest: c.oldestFirst, date: date);
     }
   }
 
@@ -333,13 +604,13 @@ class _VaultHomeState extends State<VaultHome> {
           label: Text(c.oldestFirst ? 'Oldest first' : 'Newest first'),
           avatar: const Icon(Icons.sort, size: 18),
           onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () =>
-            c.changeGallery(oldest: !c.oldestFirst, month: c.galleryDate),
+            c.changeGallery(oldest: !c.oldestFirst, date: c.galleryDate),
         ),
         ActionChip(
           avatar: const Icon(Icons.date_range, size: 18),
-          label: Text(c.galleryDate == null ? 'Jump to month' :
-            MaterialLocalizations.of(context).formatMonthYear(c.galleryDate!)),
-          onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () => _chooseGalleryMonth(c),
+          label: Text(c.galleryDate == null ? 'Choose date' :
+            MaterialLocalizations.of(context).formatMediumDate(c.galleryDate!)),
+          onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () => _chooseGalleryDate(c),
         ),
         if (c.galleryDate != null)
           ActionChip(
@@ -353,7 +624,7 @@ class _VaultHomeState extends State<VaultHome> {
       Expanded(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Icon(Icons.photo_library_outlined, size: 58, color: _teal),
         const SizedBox(height: 10),
-        Text(c.galleryDate == null ? 'Scan to see your photos' : 'No photos in this month'),
+        Text(c.galleryDate == null ? 'Scan to see your photos' : 'No photos on this date'),
         const SizedBox(height: 12),
         FilledButton(onPressed: c.busy ? null : c.scanPhotos, child: const Text('Scan photos')),
       ])))
@@ -420,7 +691,20 @@ class _VaultHomeState extends State<VaultHome> {
           const Text('Every item will be checked against Google Drive AGAIN before Android asks your permission.',
             style: TextStyle(color: Colors.black54, fontSize: 13)),
           Text('${selectedRecords.length} selected · ${records.length} available for review'),
-          Wrap(spacing: 8, children: [
+          Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            if (records.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: c.busy || c.backingUp ||
+                        selectedRecords.length == records.length
+                    ? null
+                    : () => setState(() {
+                          _cleanupSelected.addAll(
+                            records.map((record) => record.assetId),
+                          );
+                        }),
+                icon: const Icon(Icons.select_all_rounded, size: 20),
+                label: Text('Select all (${records.length})'),
+              ),
             if (recentRecords.isNotEmpty)
               TextButton(
                 onPressed: c.busy || c.backingUp ? null : () => setState(() {
@@ -430,7 +714,11 @@ class _VaultHomeState extends State<VaultHome> {
                 child: Text('Select last backup batch (${recentRecords.length})'),
               ),
             if (selectedRecords.isNotEmpty)
-              TextButton(onPressed: c.busy ? null : () => setState(_cleanupSelected.clear), child: const Text('Clear')),
+              TextButton(
+                onPressed: c.busy || c.backingUp
+                    ? null : () => setState(_cleanupSelected.clear),
+                child: const Text('Clear selection'),
+              ),
           ]),
         ],
       )),
@@ -494,7 +782,12 @@ class _VaultHomeState extends State<VaultHome> {
     );
     if (confirmed != true || !mounted) return;
     await c.trashRecords(selectedRecords);
-    if (mounted) setState(_cleanupSelected.clear);
+    // Preserve selections that were NOT moved so the same batch can be
+    // retried after a network/DNS failure without selecting 188 items again.
+    if (mounted) {
+      final stillOnPhone = c.readyForCleanup.map((r) => r.assetId).toSet();
+      setState(() => _cleanupSelected.retainAll(stillOnPhone));
+    }
   }
 
   Widget _settings(VaultController c) => ListView(
@@ -523,10 +816,17 @@ class _VaultHomeState extends State<VaultHome> {
         const SizedBox(height: 8),
         Text(c.email ?? 'Not connected', style: const TextStyle(color: Colors.black54)),
         const SizedBox(height: 12),
-        if (c.connected)
+        if (c.connected) ...[
+          OutlinedButton.icon(
+            onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Grant permission & test Drive'),
+          ),
+          if (c.driveTestPath != null)
+            SelectableText(c.driveTestPath!, style: const TextStyle(fontSize: 11)),
           OutlinedButton.icon(onPressed: c.busy || c.backingUp ? null : c.disconnect,
-            icon: const Icon(Icons.logout), label: const Text('Disconnect Google'))
-        else
+            icon: const Icon(Icons.logout), label: const Text('Disconnect Google')),
+        ] else
           FilledButton.icon(onPressed: c.connect, icon: const Icon(Icons.login), label: const Text('Connect Google Drive')),
       ])),
       const SizedBox(height: 12),
