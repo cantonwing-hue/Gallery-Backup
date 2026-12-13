@@ -139,6 +139,23 @@ class VaultController extends ChangeNotifier {
     }
   }
 
+  /// Manual picker selection is scoped to a single upload batch.
+  /// The default folder used by periodic backup is unchanged.
+  Future<DriveFolderSelection?> pickExistingUploadFolder() async {
+    if (busy || backingUp || !connected) return null;
+    busy = true;
+    notifyListeners();
+    try {
+      return await drive.pickExistingFolder();
+    } catch (error) {
+      notice = 'Could not select Drive folder: ${backupFailureReason(error)}';
+      return null;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> disconnect() async {
     await drive.disconnect();
     driveWriteTestPassed = false;
@@ -223,7 +240,11 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startBackup({required String destination, bool selectedOnly = false}) async {
+  Future<void> startBackup({
+    required String destination,
+    String? existingFolderId,
+    bool selectedOnly = false,
+  }) async {
     if (backingUp || busy) return;
     backingUp = true;
     _cancel = false;
@@ -246,6 +267,7 @@ class VaultController extends ChangeNotifier {
       final result = await engine.run(
         selected: list,
         destination: destination,
+        existingFolderId: existingFolderId,
         onFailure: backupFailures.add,
         wifiOnly: wifiOnly,
         cancelled: () => _cancel,
