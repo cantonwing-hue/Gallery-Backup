@@ -358,18 +358,18 @@ class _VaultHomeState extends State<VaultHome> {
     );
   }
 
-  Future<void> _chooseGalleryMonth(VaultController c) async {
+  Future<void> _chooseGalleryDate(VaultController c) async {
     final now = DateTime.now();
     final date = await showDatePicker(
       context: context,
-      helpText: 'Choose any date in the month to show',
+      helpText: 'Choose a day to show',
       initialDate: c.galleryDate ?? now,
       firstDate: DateTime(1970),
       lastDate: now,
-      initialDatePickerMode: DatePickerMode.year,
+      initialDatePickerMode: DatePickerMode.day,
     );
     if (date != null && mounted) {
-      await c.changeGallery(oldest: c.oldestFirst, month: date);
+      await c.changeGallery(oldest: c.oldestFirst, date: date);
     }
   }
 
@@ -391,13 +391,13 @@ class _VaultHomeState extends State<VaultHome> {
           label: Text(c.oldestFirst ? 'Oldest first' : 'Newest first'),
           avatar: const Icon(Icons.sort, size: 18),
           onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () =>
-            c.changeGallery(oldest: !c.oldestFirst, month: c.galleryDate),
+            c.changeGallery(oldest: !c.oldestFirst, date: c.galleryDate),
         ),
         ActionChip(
           avatar: const Icon(Icons.date_range, size: 18),
-          label: Text(c.galleryDate == null ? 'Jump to month' :
-            MaterialLocalizations.of(context).formatMonthYear(c.galleryDate!)),
-          onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () => _chooseGalleryMonth(c),
+          label: Text(c.galleryDate == null ? 'Choose date' :
+            MaterialLocalizations.of(context).formatMediumDate(c.galleryDate!)),
+          onPressed: c.busy || c.loadingPhotos || c.backingUp ? null : () => _chooseGalleryDate(c),
         ),
         if (c.galleryDate != null)
           ActionChip(
@@ -411,7 +411,7 @@ class _VaultHomeState extends State<VaultHome> {
       Expanded(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Icon(Icons.photo_library_outlined, size: 58, color: _teal),
         const SizedBox(height: 10),
-        Text(c.galleryDate == null ? 'Scan to see your photos' : 'No photos in this month'),
+        Text(c.galleryDate == null ? 'Scan to see your photos' : 'No photos on this date'),
         const SizedBox(height: 12),
         FilledButton(onPressed: c.busy ? null : c.scanPhotos, child: const Text('Scan photos')),
       ])))
