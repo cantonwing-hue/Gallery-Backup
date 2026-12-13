@@ -47,6 +47,7 @@ Future<bool> isOnUnmeteredNetwork() async {
 
 String backupFailureReason(Object error) => switch (error) {
   DetailedApiRequestError() => 'Google Drive (HTTP ${error.status}): ${error.message}',
+  DriveBackupException() => '${error.stage}: ${backupFailureReason(error.cause)}',
   SocketException() => 'Network connection failed: ${error.message}',
   FileSystemException() => 'Unable to read the phone file: ${error.message}',
   StateError() => error.message,
@@ -69,13 +70,23 @@ class BackupEngine {
     final account = drive.account;
     if (account == null) throw StateError('Connect Google Drive first.');
 
-    final original = await asset.originFile;
+    final File? original;
+    try {
+      original = await asset.originFile;
+    } catch (error) {
+      throw DriveBackupException('Read original photo from Android', error);
+    }
     if (original == null || !await original.exists()) {
       throw StateError('Cannot access the original file.');
     }
     final size = await original.length();
     if (size == 0) throw StateError('Empty file: skipped for safety.');
-    final hash = await fileMd5(original);
+    final String hash;
+    try {
+      hash = await fileMd5(original);
+    } catch (error) {
+      throw DriveBackupException('Calculate original photo checksum', error);
+    }
     if (destination == null) {
       final previous = await database.get(asset.id, account.id);
       if (previous != null && previous.md5 == hash && previous.bytes == size) {
