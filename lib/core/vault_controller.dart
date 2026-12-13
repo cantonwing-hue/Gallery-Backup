@@ -276,9 +276,19 @@ class VaultController extends ChangeNotifier {
       if (list != null) {
         lastSelectedBatch = list.take(result.done).map((asset) => asset.id).toSet();
       }
-      notice = 'Finished: ${result.uploaded} uploaded, ${result.skipped} already safe, ${result.errors} errors';
+      notice = result.pausedForNetwork
+          ? 'Paused: internet/DNS connection lost. ${result.uploaded} uploaded, '
+              '${result.errors} failed. Processed ${result.done} of '
+              '${result.total}. Check connection and retry.'
+          : 'Finished: ${result.uploaded} uploaded, '
+              '${result.skipped} already safe, ${result.errors} errors';
       await settings.setLastRun(notice);
-      _selectedAssets.clear();
+      // Keep the original manual selection whenever anything failed or
+      // stopped, so users can retry the same batch without selecting again.
+      // Verified remote copies are detected during a retry.
+      if (result.errors == 0 && !_cancel && !result.pausedForNetwork) {
+        _selectedAssets.clear();
+      }
       await refreshCounts();
     } catch (error) {
       notice = 'Backup stopped: $error';
