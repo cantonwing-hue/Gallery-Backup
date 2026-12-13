@@ -354,21 +354,37 @@ class VaultController extends ChangeNotifier {
   Future<int> trashRecords(List<BackupRecord> records) async {
     if (busy || backingUp) return 0;
     busy = true;
+    var moved = 0;
+    notice = 'Rechecking each original and its Google Drive copy. '
+        'Nothing will move to Bin unless both match.';
     notifyListeners();
     try {
       // 40 at a time avoids an enormous native permission confirmation request.
-      var moved = 0;
       for (var offset = 0; offset < records.length; offset += 40) {
         final chunk = records.skip(offset).take(40).toList();
-        moved += (await engine.moveVerifiedToTrash(chunk)).length;
+        final movedInChunk = await engine.moveVerifiedToTrash(chunk);
+        moved += movedInChunk.length;
+        notice = '$moved moved to Android Bin; verifying remaining items…';
+        notifyListeners();
       }
-      notice = '$moved verified items moved to Android Bin';
+      notice = '$moved verified items moved to Android Bin. '
+          'Any skipped items were kept on your phone.';
       await refreshCounts();
       return moved;
     } catch (error) {
-      notice = 'No further items moved: $error';
+      // A socket/DNS failure is NOT proof that an uploaded Drive copy is
+      // missing. Keep everything not freshly verified, and never bypass MD5.
+      if (isNetworkInterruption(error)) {
+        notice = 'Clean-up paused: Google Drive is unreachable (network/DNS). '
+            '$moved already moved to Bin; all remaining originals are kept. '
+            'Check Wi-Fi or mobile data, then retry verification.';
+      } else {
+        notice = 'Clean-up stopped after $moved moved to Bin: '
+            '${backupFailureReason(error)}. Other originals are kept.';
+      }
+      // Preserve the actual count moved by any completed Android batch.
       await refreshCounts();
-      return 0;
+      return moved;
     } finally {
       busy = false;
       notifyListeners();
