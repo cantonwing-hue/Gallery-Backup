@@ -50,16 +50,21 @@ class VaultController extends ChangeNotifier {
     return FilterOptionGroup(
       orders: [OrderOption(asc: oldestFirst)],
       createTimeCond: date == null ? null : DateTimeCond(
-        min: DateTime(date.year, date.month),
-        max: DateTime(date.year, date.month + 1).subtract(const Duration(milliseconds: 1)),
+        // Filter one calendar day, not a whole month. Use local times
+        // so photos taken around midnight appear on the intended day.
+        min: DateTime(date.year, date.month, date.day),
+        max: DateTime(date.year, date.month, date.day + 1)
+            .subtract(const Duration(milliseconds: 1)),
       ),
     );
   }
 
-  Future<void> changeGallery({required bool oldest, DateTime? month}) async {
+  Future<void> changeGallery({required bool oldest, DateTime? date}) async {
     if (busy || loadingPhotos || backingUp) return;
     oldestFirst = oldest;
-    galleryDate = month;
+    galleryDate = date == null
+        ? null
+        : DateTime(date.year, date.month, date.day);
     await scanPhotos();
   }
 
