@@ -1,14 +1,33 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 
 const defaultBackupFolder = 'Cloud Photo Vault';
 const driveFileScope = 'https://www.googleapis.com/auth/drive.file';
 const googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+
+class DriveBackupException implements Exception {
+  final String stage;
+  final Object cause;
+  const DriveBackupException(this.stage, this.cause);
+
+  @override
+  String toString() => '$stage: $cause';
+}
+
+class DriveWriteTestResult {
+  final String email;
+  final String folderPath;
+  final String folderId;
+  const DriveWriteTestResult(this.email, this.folderPath, this.folderId);
+}
 
 class _BearerClient extends http.BaseClient {
   final String accessToken;
@@ -28,6 +47,7 @@ class _BearerClient extends http.BaseClient {
 
 class DriveGateway {
   final GoogleSignIn _signIn = GoogleSignIn.instance;
+  final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
   GoogleSignInAccount? _account;
   bool _initialized = false;
   String backupFolder = defaultBackupFolder;
@@ -80,26 +100,65 @@ class DriveGateway {
     }
   }
 
+  Future<T> _at<T>(String stage, Future<T> Function() action) async {
+    try {
+      return await action();
+    } on DriveBackupException {
+      rethrow;
+    } catch (error) {
+      throw DriveBackupException(stage, error);
+    }
+  }
+
   String _quote(String value) => value.replaceAll(r'\', r'\\').replaceAll("'", r"\'");
 
   Future<String> _ensureFolder(drive.DriveApi api, String name, String? parent) async {
     final qParent = parent == null ? "'root' in parents" : "'${_quote(parent)}' in parents";
-    final result = await api.files.list(
+    final result = await _at('Find Drive folder $name', () => api.files.list(
       q: "mimeType = 'application/vnd.google-apps.folder' and name = '${_quote(name)}' and $qParent and trashed = false",
       $fields: 'files(id,name),nextPageToken', pageSize: 100,
-    );
+    ));
     for (final folder in result.files ?? <drive.File>[]) {
       if (folder.id != null) return folder.id!;
     }
-    final created = await api.files.create(
+    final created = await _at('Create Drive folder $name', () => api.files.create(
       drive.File()
         ..name = name
         ..mimeType = 'application/vnd.google-apps.folder'
         ..parents = [parent ?? 'root'],
       $fields: 'id',
-    );
+    ));
     if (created.id == null) throw StateError('Unable to create Drive folder $name.');
     return created.id!;
+  }
+
+  /// A name alone cannot identify a folder. Persist the Drive ID per
+  /// Google account and backup folder name, and re-check on each run.
+  Future<String> _rootFolder(drive.DriveApi api, String name) async {
+    final key = 'vault.folder.${_account!.id}.${Uri.encodeComponent(name)}';
+    final cached = await _prefs.getString(key);
+    if (cached != null && cached.isNotEmpty) {
+      try {
+        final file = await _at('Verify saved Drive folder', () =>
+            api.files.get(cached, $fields: 'id,name,mimeType,trashed'))
+            as drive.File;
+        if (file.id == cached &&
+            file.name == name &&
+            file.trashed == false &&
+            file.mimeType == 'application/vnd.google-apps.folder') {
+          return cached;
+        }
+      } on DriveBackupException catch (error) {
+        // A deleted folder may be recreated; do not hide 401/403/network.
+        if (error.cause is! drive.DetailedApiRequestError ||
+            (error.cause as drive.DetailedApiRequestError).status != 404) {
+          rethrow;
+        }
+      }
+    }
+    final id = await _ensureFolder(api, name, null);
+    await _prefs.setString(key, id);
+    return id;
   }
 
   Future<String> _destinationFolder(
@@ -107,7 +166,7 @@ class DriveGateway {
     DateTime created,
     String rootName,
   ) async {
-    final root = await _ensureFolder(api, rootName, null);
+    final root = await _rootFolder(api, rootName);
     final year = await _ensureFolder(api, '${created.year}', root);
     final month = created.month.toString().padLeft(2, '0');
     return _ensureFolder(api, month, year);
@@ -122,11 +181,11 @@ class DriveGateway {
     String? folderId,
   }) async {
     final parent = folderId == null ? '' : " and '${_quote(folderId)}' in parents";
-    final files = await api.files.list(
+    final files = await _at('Search existing Drive copies', () => api.files.list(
       q: "appProperties has { key='sourceMd5' and value='${_quote(md5)}' } and trashed = false$parent",
       $fields: 'nextPageToken,files(id,md5Checksum,size,trashed,name)',
       pageSize: 100,
-    );
+    ));
     for (final file in files.files ?? <drive.File>[]) {
       if (file.id != null && cloudCopyMatches(
         localMd5: md5,
@@ -163,7 +222,7 @@ class DriveGateway {
       if (existing != null) return (id: existing.id!, uploaded: false);
 
       final folderId = target ?? await resolveFolder();
-      final uploaded = await api.files.create(
+      final uploaded = await _at('Upload original photo to Drive', () => api.files.create(
         drive.File()
           ..name = name
           ..parents = [folderId]
@@ -171,8 +230,8 @@ class DriveGateway {
           ..appProperties = {'sourceMd5': md5},
         uploadMedia: drive.Media(original.openRead(), bytes, contentType: mimeType),
         $fields: 'id,md5Checksum,size,trashed',
-      );
-      if (uploaded.id == null) throw StateError('Google Drive did not return a file ID.');
+      ));
+      if (uploaded.id == null) throw const DriveBackupException('Confirm Drive upload', 'Drive returned no file ID');
       if (!cloudCopyMatches(
         localMd5: md5,
         localBytes: bytes,
@@ -181,9 +240,63 @@ class DriveGateway {
         remoteTrashed: uploaded.trashed,
       )) {
         // Do not mark this asset as backed up; next run will recheck Drive.
-        throw StateError('Uploaded file checksum/size did not match. Original is safe.');
+        throw const DriveBackupException('Verify Drive upload', 'MD5, file size or trash flag missing/mismatched. Phone original is safe.');
       }
       return (id: uploaded.id!, uploaded: true);
+    });
+  }
+
+  /// On-demand full write/read verification, independent of photo access.
+  /// Only the tiny file created during this call can be removed.
+  Future<DriveWriteTestResult> testWriteAccess() async {
+    return _api((api) async {
+      final rootName = backupFolder;
+      final today = DateTime.now();
+      final root = await _rootFolder(api, rootName);
+      final folderId = await _destinationFolder(api, today, rootName);
+      const payload = <int>[67, 80, 86, 10]; // 4 bytes, no private photos.
+      final expectedMd5 = md5.convert(payload).toString();
+      String? temporaryId;
+      try {
+        final created = await _at('Create temporary Drive test file', () =>
+            api.files.create(
+              drive.File()
+                ..name = '.cloud_photo_vault_write_test'
+                ..parents = [folderId]
+                ..mimeType = 'text/plain',
+              uploadMedia: drive.Media(
+                  Stream.value(payload), payload.length, contentType: 'text/plain'),
+              $fields: 'id,md5Checksum,size,trashed',
+            ));
+        temporaryId = created.id;
+        if (temporaryId == null) {
+          throw const DriveBackupException('Upload Drive test file', 'Drive returned no ID');
+        }
+        final checked = await _at('Read Drive test file back', () =>
+            api.files.get(temporaryId!, $fields: 'id,md5Checksum,size,trashed'))
+            as drive.File;
+        if (!cloudCopyMatches(
+          localMd5: expectedMd5,
+          localBytes: payload.length,
+          remoteMd5: checked.md5Checksum,
+          remoteBytes: int.tryParse(checked.size ?? ''),
+          remoteTrashed: checked.trashed,
+        )) {
+          throw const DriveBackupException(
+              'Verify Drive test upload', 'Remote MD5 or size did not match');
+        }
+        final month = today.month.toString().padLeft(2, '0');
+        return DriveWriteTestResult(
+            _account!.email, 'My Drive/$rootName/${today.year}/$month', root);
+      } finally {
+        if (temporaryId != null) {
+          try {
+            await api.files.delete(temporaryId);
+          } catch (_) {
+            // If cleanup fails, only a harmless 4-byte test file remains.
+          }
+        }
+      }
     });
   }
 
