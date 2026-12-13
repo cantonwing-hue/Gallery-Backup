@@ -262,7 +262,6 @@ class _VaultHomeState extends State<VaultHome> {
               helperText: 'Creates or reuses an app-owned folder with this name. '
                   'Browsing any existing Drive folder is not available yet.',
               helperMaxLines: 3,
-              helperMaxLines: 2,
             ),
           ),
         ]),
