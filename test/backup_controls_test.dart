@@ -41,9 +41,8 @@ class _DestinationController extends _TestController {
 
 class _DateFilterController extends _TestController {
   _DateFilterController() {
-    // Keep initial picker month stable, independent of current date.
+    // Set a past date so widget tests never select a future day.
     galleryDate = DateTime(2026, 4, 25);
-    galleryDate = null;
   }
 
   @override
@@ -190,18 +189,21 @@ void main() {
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Choose date'), findsOneWidget);
-    await tester.tap(find.text('Choose date'));
+    expect(find.text('All dates'), findsOneWidget);
+    // Sort is the first chip; the date-filter chip is the second.
+    await tester.tap(find.byType(ActionChip).at(1));
     await tester.pumpAndSettle();
     expect(find.text('Choose a day to show'), findsOneWidget);
 
-    // Pick a specific calendar day in the visible month.
-    await tester.tap(find.text('25').last);
+    // Choose a different day within April 2026, not the whole month.
+    await tester.tap(find.text('24').last);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     final chosen = controller.galleryDate;
     expect(chosen, isNotNull);
-    expect(chosen!.day, 25);
+    expect(chosen!.year, 2026);
+    expect(chosen.month, 4);
+    expect(chosen.day, 24);
     expect(find.text('Choose date'), findsNothing);
     expect(find.text('All dates'), findsOneWidget);
 
