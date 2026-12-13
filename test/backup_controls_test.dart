@@ -39,6 +39,21 @@ class _DestinationController extends _TestController {
   }
 }
 
+class _DateFilterController extends _TestController {
+  _DateFilterController() {
+    // Keep initial picker month stable, independent of current date.
+    galleryDate = DateTime(2026, 4, 25);
+    galleryDate = null;
+  }
+
+  @override
+  Future<void> changeGallery({required bool oldest, DateTime? date}) async {
+    oldestFirst = oldest;
+    galleryDate = date;
+    notifyListeners();
+  }
+}
+
 void main() {
   testWidgets('each manual backup asks for its own destination', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1000));
@@ -165,6 +180,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('0 selected · 4 available for review'), findsOneWidget);
     expect(find.text('Review & move 0 to Bin'), findsOneWidget);
+  });
+
+  testWidgets('Photos gallery date picker filters one exact day', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = _DateFilterController();
+    await tester.pumpWidget(MaterialApp(home: VaultHome(controller: controller)));
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose date'), findsOneWidget);
+    await tester.tap(find.text('Choose date'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a day to show'), findsOneWidget);
+
+    // Pick a specific calendar day in the visible month.
+    await tester.tap(find.text('25').last);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    final chosen = controller.galleryDate;
+    expect(chosen, isNotNull);
+    expect(chosen!.day, 25);
+    expect(find.text('Choose date'), findsNothing);
+    expect(find.text('All dates'), findsOneWidget);
+
+    await tester.tap(find.text('All dates'));
+    await tester.pumpAndSettle();
+    expect(controller.galleryDate, isNull);
+    expect(find.text('Choose date'), findsOneWidget);
   });
 
   testWidgets('Photos keeps a determinate progress bar for selected backup', (
