@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:googleapis/drive/v3.dart' show DetailedApiRequestError;
 import 'package:photo_manager/photo_manager.dart';
+import 'package:http/http.dart' as http;
 
 import 'backup_database.dart';
 import 'drive_gateway.dart';
@@ -59,8 +60,20 @@ String backupFailureReason(Object error) => switch (error) {
 bool isNetworkInterruption(Object error) => switch (error) {
   SocketException() => true,
   DriveBackupException() => isNetworkInterruption(error.cause),
+  http.ClientException() => _isNetworkErrorMessage(error.message),
   _ => false,
 };
+
+bool _isNetworkErrorMessage(String message) {
+  final text = message.toLowerCase();
+  return text.contains('socketexception') ||
+      text.contains('failed host lookup') ||
+      text.contains('connection reset') ||
+      text.contains('connection refused') ||
+      text.contains('connection closed') ||
+      text.contains('network is unreachable') ||
+      text.contains('write failed');
+}
 
 class BackupEngine {
   final BackupDatabase database;
