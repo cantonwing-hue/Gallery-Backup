@@ -6,6 +6,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
 import 'models.dart';
 
@@ -20,6 +21,12 @@ class DriveBackupException implements Exception {
 
   @override
   String toString() => '$stage: $cause';
+}
+
+class DriveFolderSelection {
+  final String id;
+  final String name;
+  const DriveFolderSelection(this.id, this.name);
 }
 
 class DriveWriteTestResult {
@@ -99,6 +106,31 @@ class DriveGateway {
         error,
       );
     }
+  }
+
+  /// Show the native Google Picker on an explicit user action. drive.file
+  /// then grants access to the selected existing folder, not all of Drive.
+  Future<DriveFolderSelection?> pickExistingFolder() async {
+    if (_account == null) throw StateError('Connect Google Drive first.');
+    await ensureDriveAuthorizationInteractively();
+    final folderId =
+        await const MethodChannel('cloud_photo_vault/drive_folder_picker')
+            .invokeMethod<String>(
+                'pickExistingFolder', {'email': _account!.email});
+    if (folderId == null || folderId.isEmpty) return null; // cancelled
+    return _api((api) async {
+      final folder = await _at('Verify selected Google Drive folder', () =>
+          api.files.get(folderId,
+              $fields: 'id,name,mimeType,trashed,capabilities(canAddChildren)'))
+          as drive.File;
+      if (folder.id != folderId ||
+          folder.mimeType != 'application/vnd.google-apps.folder' ||
+          folder.trashed != false ||
+          folder.capabilities?.canAddChildren == false) {
+        throw StateError('The selected Drive folder is not writable.');
+      }
+      return DriveFolderSelection(folderId, folder.name ?? 'Selected folder');
+    });
   }
 
   Future<void> disconnect() async {
@@ -231,6 +263,7 @@ class DriveGateway {
     required String mimeType,
     required DateTime takenAt,
     String? destination,
+    String? existingFolderId,
     required Map<(int, int), String> folders,
   }) async {
     return _api((api) async {
@@ -240,11 +273,24 @@ class DriveGateway {
             await _destinationFolder(api, takenAt, destination ?? backupFolder);
       }
 
-      final target = destination == null ? null : await resolveFolder();
-      final existing = await _findExisting(api, md5, bytes, folderId: target);
+      // Existing Drive folder: upload directly there (no forced YYYY/MM).
+      // Named folder option retains the original YYYY/MM auto-organisation.
+      final folderId = existingFolderId ?? await resolveFolder();
+      if (existingFolderId != null) {
+        final folder = await _at('Check selected Drive folder permission', () =>
+            api.files.get(existingFolderId,
+                $fields: 'id,mimeType,trashed,capabilities(canAddChildren)'))
+            as drive.File;
+        if (folder.id != existingFolderId ||
+            folder.mimeType != 'application/vnd.google-apps.folder' ||
+            folder.trashed != false ||
+            folder.capabilities?.canAddChildren == false) {
+          throw StateError('Selected Drive folder is no longer writable.');
+        }
+      }
+      final existing = await _findExisting(api, md5, bytes, folderId: folderId);
       if (existing != null) return (id: existing.id!, uploaded: false);
 
-      final folderId = target ?? await resolveFolder();
       final uploaded = await _at('Upload original photo to Drive', () => api.files.create(
         drive.File()
           ..name = name
