@@ -109,7 +109,7 @@ class _VaultHomeState extends State<VaultHome> {
           const Icon(Icons.cloud_rounded, color: _teal),
           const SizedBox(width: 9),
           const Expanded(child: Text('Google Drive', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: _ink))),
-          _statusChip(c.connected ? 'Connected' : 'Not connected', c.connected),
+          _statusChip(c.driveWriteTestPassed ? 'Drive tested' : (c.connected ? 'Signed in' : 'Not connected'), c.driveWriteTestPassed),
         ]),
         const SizedBox(height: 12),
         Text(c.email ?? 'Connect your own Google account. No developer storage or server.',
@@ -122,6 +122,17 @@ class _VaultHomeState extends State<VaultHome> {
             trailing: const Icon(Icons.edit_outlined),
             onTap: c.busy || c.backingUp ? null : () => _chooseBackupFolder(c),
           ),
+        if (c.connected) ...[
+          const SizedBox(height: 8),
+          SizedBox(width: double.infinity, child: OutlinedButton.icon(
+            onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Test Google Drive write access'),
+          )),
+          if (c.driveTestPath != null)
+            SelectableText('Verified backup destination: ${c.driveTestPath}',
+              style: const TextStyle(fontSize: 11, color: _teal)),
+        ],
         if (!c.connected) ...[
           const SizedBox(height: 14),
           FilledButton.icon(onPressed: c.busy ? null : c.connect,
@@ -523,10 +534,17 @@ class _VaultHomeState extends State<VaultHome> {
         const SizedBox(height: 8),
         Text(c.email ?? 'Not connected', style: const TextStyle(color: Colors.black54)),
         const SizedBox(height: 12),
-        if (c.connected)
+        if (c.connected) ...[
+          OutlinedButton.icon(
+            onPressed: c.busy || c.backingUp ? null : c.testDriveWriteAccess,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Test Google Drive write access'),
+          ),
+          if (c.driveTestPath != null)
+            SelectableText(c.driveTestPath!, style: const TextStyle(fontSize: 11)),
           OutlinedButton.icon(onPressed: c.busy || c.backingUp ? null : c.disconnect,
-            icon: const Icon(Icons.logout), label: const Text('Disconnect Google'))
-        else
+            icon: const Icon(Icons.logout), label: const Text('Disconnect Google')),
+        ] else
           FilledButton.icon(onPressed: c.connect, icon: const Icon(Icons.login), label: const Text('Connect Google Drive')),
       ])),
       const SizedBox(height: 12),
