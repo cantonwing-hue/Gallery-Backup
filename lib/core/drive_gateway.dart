@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
@@ -131,6 +132,79 @@ class DriveGateway {
       }
       return DriveFolderSelection(folderId, folder.name ?? 'Selected folder');
     });
+  }
+
+  /// Create a folder either in My Drive or inside a parent explicitly chosen
+  /// with the official Google Picker. No broad Drive-wide permission needed.
+  Future<DriveFolderSelection> createBackupFolder({
+    required String name,
+    String? parentId,
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 120) {
+      throw ArgumentError('Folder name must contain 1–120 characters.');
+    }
+    await ensureDriveAuthorizationInteractively();
+    return _api((api) async {
+      if (parentId != null) {
+        final parent = await _at('Verify destination parent folder', () =>
+            api.files.get(parentId,
+                $fields: 'id,mimeType,trashed,capabilities(canAddChildren)'))
+            as drive.File;
+        if (parent.id != parentId ||
+            parent.mimeType != 'application/vnd.google-apps.folder' ||
+            parent.trashed != false ||
+            parent.capabilities?.canAddChildren == false) {
+          throw StateError('The selected parent folder is not writable.');
+        }
+      }
+      final created = await _at('Create Google Drive folder', () =>
+          api.files.create(
+            drive.File()
+              ..name = cleanName
+              ..mimeType = 'application/vnd.google-apps.folder'
+              ..parents = [parentId ?? 'root'],
+            $fields: 'id,name,mimeType',
+          ));
+      if (created.id == null) {
+        throw StateError('Google Drive did not return the new folder ID.');
+      }
+      return DriveFolderSelection(created.id!, created.name ?? cleanName);
+    });
+  }
+
+  String get _recentFolderKey =>
+      'vault.recentDestinations.${_account?.id ?? 'signed-out'}';
+
+  /// Recent selections are saved per Google account, never across accounts.
+  /// Only non-sensitive folder names and Drive IDs are stored locally.
+  Future<List<DriveFolderSelection>> recentUploadFolders() async {
+    if (_account == null) return const [];
+    final raw = await _prefs.getString(_recentFolderKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded.whereType<Map>().map((value) =>
+          DriveFolderSelection(value['id'] as String, value['name'] as String))
+          .take(6).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> rememberUploadFolder(DriveFolderSelection folder) async {
+    if (_account == null) return;
+    final recent = await recentUploadFolders();
+    final next = <DriveFolderSelection>[
+      folder,
+      ...recent.where((item) => item.id != folder.id),
+    ].take(6).toList();
+    await _prefs.setString(
+      _recentFolderKey,
+      jsonEncode(next.map((item) =>
+          {'id': item.id, 'name': item.name}).toList()),
+    );
   }
 
   Future<void> disconnect() async {
