@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+
 import 'package:cloud_photo_vault/core/media_backup.dart';
 import 'package:cloud_photo_vault/core/drive_gateway.dart';
 import 'package:cloud_photo_vault/core/models.dart';
@@ -15,6 +17,14 @@ void main() {
     );
     expect(isNetworkInterruption(direct), isTrue);
     expect(isNetworkInterruption(nested), isTrue);
+    expect(isNetworkInterruption(
+      http.ClientException(
+        "SocketException: Failed host lookup: 'www.googleapis.com'",
+      ),
+    ), isTrue);
+    expect(isNetworkInterruption(
+      http.ClientException('HTTP 403 Permission Denied'),
+    ), isFalse);
     expect(isNetworkInterruption(
       const DriveBackupException('Create Drive folder', '403 forbidden'),
     ), isFalse);
