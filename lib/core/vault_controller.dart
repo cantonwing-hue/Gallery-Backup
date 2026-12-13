@@ -18,6 +18,8 @@ class VaultController extends ChangeNotifier {
   bool autoEnabled = false;
   bool wifiOnly = true;
   String notice = '';
+  bool driveWriteTestPassed = false;
+  String? driveTestPath;
   BackupProgress? progress;
   final backupFailures = <BackupFailure>[];
   int totalPhotos = 0;
@@ -102,7 +104,9 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
     try {
       await drive.connectInteractively();
-      notice = 'Connected to ${drive.account!.email}';
+      driveWriteTestPassed = false;
+      driveTestPath = null;
+      notice = 'Signed in to ${drive.account!.email}. Test Drive write access to verify backup permissions.';
       await refreshCounts();
     } catch (error) {
       notice = 'Google connection failed: $error';
@@ -112,8 +116,30 @@ class VaultController extends ChangeNotifier {
     }
   }
 
+  Future<void> testDriveWriteAccess() async {
+    if (!connected || busy || backingUp) return;
+    busy = true;
+    driveWriteTestPassed = false;
+    driveTestPath = null;
+    notice = 'Checking Drive folder and uploading a 4-byte test file…';
+    notifyListeners();
+    try {
+      final result = await drive.testWriteAccess();
+      driveWriteTestPassed = true;
+      driveTestPath = '${result.folderPath} (folder ID: ${result.folderId})';
+      notice = 'Drive write test passed for ${result.email}. Upload, read-back, MD5 and size verified.';
+    } catch (error) {
+      notice = 'Drive write test failed: ${backupFailureReason(error)}';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> disconnect() async {
     await drive.disconnect();
+    driveWriteTestPassed = false;
+    driveTestPath = null;
     _selectedAssets.clear();
     lastSelectedBatch = const {};
     readyForCleanup.clear();
