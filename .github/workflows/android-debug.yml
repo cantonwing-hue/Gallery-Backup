@@ -1,6 +1,7 @@
 name: Android debug APK
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       google_web_client_id:
