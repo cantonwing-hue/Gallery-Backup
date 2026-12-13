@@ -390,6 +390,13 @@ class _VaultHomeState extends State<VaultHome> {
                 'Your recent folders and new-folder options live in this app.',
                 style: TextStyle(fontSize: 11, color: Colors.black54),
               ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(sheetContext),
+                  child: const Text('Cancel'),
+                ),
+              ),
             ],
           ),
         ),
