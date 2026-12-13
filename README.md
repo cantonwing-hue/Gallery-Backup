@@ -7,7 +7,8 @@
 - Google account sign-in with the official `google_sign_in` 7.x plugin
 - Permission-based scanning of phone photos and videos, including Android 14+ limited access
 - Gallery selection with oldest-first sorting and a jump-to-month filter, or a confirmed full-gallery backup
-- A destination prompt and a progress bar for each manual backup, with file names and reasons for failures
+- A destination prompt for **every manual backup**, with a native Google Picker option to select an **existing** Drive folder (e.g. Gaythorne or CSI). Picked photos upload **directly** to that folder, while the app's default automatic backup destination remains unchanged. Also supports creating/reusing a named folder organised by YYYY/MM.
+- A progress bar for each manual backup, with file names and reasons for failures
 - A cleanup shortcut limited to the last selected backup batch
 - Original-quality file upload to the user's own Google Drive (default folder: `Cloud Photo Vault / YYYY / MM`, editable under **Home → Default backup destination**)
 - Streaming file hashing (MD5) to avoid loading large videos into RAM
@@ -58,7 +59,7 @@ The second command prompts for the password. Both values are private. Reuse the 
 
 ## Configure Google Drive API and OAuth
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create or select one project and enable **Google Drive API**.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or select one project and enable **Google Drive API** **and Google Picker API**.
 2. Under **Google Auth Platform**, configure Branding and Audience. Choose **External** and keep the app in **Testing** for personal Gmail use. Add your Google account under **Test users**. In **Data Access**, add `https://www.googleapis.com/auth/drive.file`.
 3. Under **Clients**, create an **Android** client with package name `com.example.cloud_photo_vault` and the SHA-1 shown by `keytool`. You can also use the certificate SHA-1 in the Actions run summary or its `signing-certificate.txt` artifact file. If the APK report omits the colons, insert one between each pair of hex digits.
 4. In the same project, create a **Web application** OAuth client. Copy its ID ending in `.apps.googleusercontent.com`.
@@ -145,3 +146,14 @@ scripts/
 ## Suggested next milestones
 
 Before public release: real-device APK testing, Google OAuth release verification, better background upload mechanism, notification status, richer backup log, recovery flow to download files back from Drive, accessibility and localisation, performance tests with 50k+ photos, app icon and privacy policy.
+
+
+## Choose an existing Drive folder for each manual batch
+
+1. Under **Photos**, select the images for a work project, e.g. Gaythorne.
+2. Tap **Back up selected → Browse existing Drive folder**.
+3. Choose **Gaythorne** in Google's native Picker and confirm. Files go directly to that existing folder, with no YYYY/MM subfolders imposed by this option.
+4. For another batch, select those photos, reopen the Picker, select **CSI** and confirm.
+5. The app still separately supports a named app-owned backup folder for automatic backup; selecting a manual destination does not change it.
+
+The Google Picker uses Android Google Identity Services with **drive.file** scope, not broad whole-Drive access. Ensure the **Google Picker API** is enabled in the same Google Cloud project as the Android OAuth client. If selecting a folder fails, verify the account and Google OAuth test user setup. Test with a disposable photo and confirm the Drive copy before any clean-up. Native Picker is a foreground-only operation; background automatic backups always use the configured default folder.
