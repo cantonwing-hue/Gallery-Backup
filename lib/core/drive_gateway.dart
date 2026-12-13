@@ -78,6 +78,29 @@ class DriveGateway {
     return account;
   }
 
+  /// Call only from an explicit foreground user action (for example, the
+  /// "Test Drive write access" or manual Backup buttons). Lightweight account
+  /// restoration does not guarantee Drive scopes are still authorised.
+  Future<void> ensureDriveAuthorizationInteractively() async {
+    await initialize();
+    final user = _account;
+    if (user == null) {
+      throw StateError('Connect your Google account first.');
+    }
+    final existing = await user.authorizationClient.authorizationForScopes(
+      [driveFileScope],
+    );
+    if (existing != null) return;
+    try {
+      await user.authorizationClient.authorizeScopes([driveFileScope]);
+    } catch (error) {
+      throw DriveBackupException(
+        'Request Google Drive permission',
+        error,
+      );
+    }
+  }
+
   Future<void> disconnect() async {
     await initialize();
     await _signIn.signOut();
