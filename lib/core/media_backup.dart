@@ -54,6 +54,14 @@ String backupFailureReason(Object error) => switch (error) {
   _ => error.toString(),
 };
 
+/// DNS failures and broken sockets should pause the batch rather than
+/// generate hundreds of identical failed attempts while offline.
+bool isNetworkInterruption(Object error) => switch (error) {
+  SocketException() => true,
+  DriveBackupException() => isNetworkInterruption(error.cause),
+  _ => false,
+};
+
 class BackupEngine {
   final BackupDatabase database;
   final DriveGateway drive;
@@ -146,6 +154,8 @@ class BackupEngine {
     }
 
     var done = 0, uploaded = 0, skipped = 0, errors = 0;
+    var consecutiveNetworkErrors = 0;
+    var pausedForNetwork = false;
     final folders = <(int, int), String>{};
     try {
       final allCount = selected != null ? selected.length : await PhotoManager.getAssetCount();
@@ -159,6 +169,7 @@ class BackupEngine {
         done: done, total: total, uploaded: uploaded,
         skipped: skipped, errors: errors, currentFile: name,
         nextPage: nextPage,
+        pausedForNetwork: pausedForNetwork,
       );
 
       onProgress?.call(status('Preparing files'));
@@ -176,9 +187,18 @@ class BackupEngine {
           } else {
             skipped++;
           }
+          consecutiveNetworkErrors = 0;
         } catch (error) {
           errors++;
           onFailure?.call(BackupFailure(title, backupFailureReason(error)));
+          if (isNetworkInterruption(error)) {
+            consecutiveNetworkErrors++;
+            if (consecutiveNetworkErrors >= 2) {
+              pausedForNetwork = true;
+            }
+          } else {
+            consecutiveNetworkErrors = 0;
+          }
         } finally {
           done++;
           onProgress?.call(status(done == total ? 'Finishing backup' : title));
@@ -189,10 +209,11 @@ class BackupEngine {
         for (final asset in selected) {
           if (cancelled?.call() == true || (maximum != null && done >= maximum)) break;
           await process(asset);
+          if (pausedForNetwork) break;
         }
       } else {
         var page = startPage;
-        while (done < total && cancelled?.call() != true) {
+        while (done < total && cancelled?.call() != true && !pausedForNetwork) {
           final assets = await PhotoManager.getAssetListPaged(
             page: page++, pageCount: pageSize,
           );
@@ -203,8 +224,12 @@ class BackupEngine {
           for (final asset in assets) {
             if (done >= total || cancelled?.call() == true) break;
             await process(asset);
+            if (pausedForNetwork) break;
           }
-          nextPage = page * pageSize >= allCount ? 0 : page;
+          // When a page was interrupted, restart it rather than skip images.
+          // Remote appProperties safely deduplicate verified prior uploads.
+          nextPage = pausedForNetwork ? page - 1
+              : (page * pageSize >= allCount ? 0 : page);
         }
       }
       return status('Completed');
