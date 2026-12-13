@@ -157,3 +157,25 @@ Before public release: real-device APK testing, Google OAuth release verificatio
 5. The app still separately supports a named app-owned backup folder for automatic backup; selecting a manual destination does not change it.
 
 The Google Picker uses Android Google Identity Services with **drive.file** scope, not broad whole-Drive access. Ensure the **Google Picker API** is enabled in the same Google Cloud project as the Android OAuth client. If selecting a folder fails, verify the account and Google OAuth test user setup. Test with a disposable photo and confirm the Drive copy before any clean-up. Native Picker is a foreground-only operation; background automatic backups always use the configured default folder.
+
+
+## Keeping manual uploads active while using another app
+
+Manual uploads now start an Android **dataSync foreground service** when the
+user presses Start backup. A low-priority ongoing notification shows checked
+and uploaded photo counts. You can switch to other apps or lock the display
+while the Flutter engine continues sending files to Drive. Completion or pause
+ends the foreground service and posts a final notification when Android allows
+notifications.
+
+On Android 13+, allow notifications when prompted to see live progress. On
+Android 15+ dataSync foreground services share a **six-hour limit in a 24-hour
+period**, and even foreground work can be interrupted by the OS, force-stop,
+network failure or manufacturer battery restrictions. The service does **not**
+automatically restart a manual batch after process death. Reopen the app and
+reselect photos to retry: Drive metadata and checksum checks avoid re-uploading
+verified copies to the same folder. Periodic automatic backup remains a
+separate WorkManager workflow and does not replace this active manual service.
+
+**No automatic deletion:** Android's Move to Bin is still user-initiated and
+checks both local and Google Drive file hashes and sizes before approval.
