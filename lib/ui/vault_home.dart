@@ -248,11 +248,24 @@ class _VaultHomeState extends State<VaultHome> {
       builder: (dialogContext) => AlertDialog(
         title: Text(selection == null ? 'Default backup folder' : 'Choose backup destination'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (selection != null)
+          if (selection != null) ...[
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 12),
               child: Text('$scope\n${c.email} · My Drive'),
             ),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Browse existing Drive folder'),
+                onPressed: () => Navigator.pop(dialogContext, ''),
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text('OR CREATE / USE A NAMED FOLDER',
+                style: TextStyle(fontSize: 11, color: Colors.black54)),
+            const SizedBox(height: 8),
+          ],
           TextFormField(
             initialValue: folder,
             onChanged: (value) => folder = value,
@@ -267,12 +280,6 @@ class _VaultHomeState extends State<VaultHome> {
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          if (selection != null)
-            OutlinedButton.icon(
-              icon: const Icon(Icons.folder_open),
-              label: const Text('Browse existing Drive folder'),
-              onPressed: () => Navigator.pop(dialogContext, ''),
-            ),
           FilledButton(
             onPressed: () {
               if (folder.trim().isNotEmpty) Navigator.pop(dialogContext, folder.trim());
