@@ -552,7 +552,12 @@ class _VaultHomeState extends State<VaultHome> {
     );
     if (confirmed != true || !mounted) return;
     await c.trashRecords(selectedRecords);
-    if (mounted) setState(_cleanupSelected.clear);
+    // Preserve selections that were NOT moved so the same batch can be
+    // retried after a network/DNS failure without selecting 188 items again.
+    if (mounted) {
+      final stillOnPhone = c.readyForCleanup.map((r) => r.assetId).toSet();
+      setState(() => _cleanupSelected.retainAll(stillOnPhone));
+    }
   }
 
   Widget _settings(VaultController c) => ListView(
