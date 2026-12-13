@@ -478,7 +478,20 @@ class _VaultHomeState extends State<VaultHome> {
           const Text('Every item will be checked against Google Drive AGAIN before Android asks your permission.',
             style: TextStyle(color: Colors.black54, fontSize: 13)),
           Text('${selectedRecords.length} selected · ${records.length} available for review'),
-          Wrap(spacing: 8, children: [
+          Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            if (records.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: c.busy || c.backingUp ||
+                        selectedRecords.length == records.length
+                    ? null
+                    : () => setState(() {
+                          _cleanupSelected.addAll(
+                            records.map((record) => record.assetId),
+                          );
+                        }),
+                icon: const Icon(Icons.select_all_rounded, size: 20),
+                label: Text('Select all (${records.length})'),
+              ),
             if (recentRecords.isNotEmpty)
               TextButton(
                 onPressed: c.busy || c.backingUp ? null : () => setState(() {
@@ -488,7 +501,11 @@ class _VaultHomeState extends State<VaultHome> {
                 child: Text('Select last backup batch (${recentRecords.length})'),
               ),
             if (selectedRecords.isNotEmpty)
-              TextButton(onPressed: c.busy ? null : () => setState(_cleanupSelected.clear), child: const Text('Clear')),
+              TextButton(
+                onPressed: c.busy || c.backingUp
+                    ? null : () => setState(_cleanupSelected.clear),
+                child: const Text('Clear selection'),
+              ),
           ]),
         ],
       )),
